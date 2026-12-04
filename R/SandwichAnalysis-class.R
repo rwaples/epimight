@@ -277,6 +277,28 @@ SandwichAnalysis <- R6::R6Class( #nolint
       )
     },
     #' @description
+    #' Gradient of `GeneticCorrelationAnalysis$calculate_rg`'s rhh in its three CIFs. rhh does
+    #' not read the h2 values, so they are held at 1.
+    #'
+    #' @param k_pop1 Trait 1 population CIF per row.
+    #' @param k_cross Cross-trait CIF per row.
+    #' @param k_pop2 Trait 2 population CIF per row.
+    #' @param rc Relationship coefficient.
+    #' @param calculator The genetic correlation analysis to differentiate.
+    #' @returns A matrix with columns `pop1`, `cross` and `pop2`.
+    calculate_rhh_gradient = function(k_pop1, k_cross, k_pop2, rc, calculator = GeneticCorrelationAnalysis$new()) {
+      ones <- rep(1, length(k_pop1))
+
+      self$calculate_jacobian(
+        function(x) {
+          suppressWarnings(
+            calculator$calculate_rg(ones, x$pop1, x$cross, x$pop2, ones, ones, ones, ones, ones, rc)$rhh
+          )
+        },
+        list(pop1 = k_pop1, cross = k_cross, pop2 = k_pop2)
+      )
+    },
+    #' @description
     #' Normalized meta-analysis weights, matching `Analysis$run_meta`.
     #'
     #' Rows with a non-finite estimate or SE are dropped before anything else. Fixed raw
@@ -358,11 +380,7 @@ SandwichAnalysis <- R6::R6Class( #nolint
         units$k_pop1, units$k_cross, units$k_pop2, units$h2_t1, units$h2_t2, rc
       )
 
-      direct <- bind_rows(
-        units |> transmute(output, cohort = pop1, stratum, age = age_kc, k = k_pop1, coef = grad[, "pop1"]),
-        units |> transmute(output, cohort = cross, stratum, age = age_kc, k = k_cross, coef = grad[, "cross"]),
-        units |> transmute(output, cohort = pop2, stratum, age = age_kf, k = k_pop2, coef = grad[, "pop2"])
-      )
+      direct     <- self$cif_terms(units, grad)
       through_h2 <- self$compose_terms(h2, bind_rows(
         units |> transmute(from = h2_t1_output, to = output, coef = grad[, "h2_t1"]),
         units |> transmute(from = h2_t2_output, to = output, coef = grad[, "h2_t2"])
@@ -372,6 +390,30 @@ SandwichAnalysis <- R6::R6Class( #nolint
         group_by(output, cohort, stratum, age) |>
         summarise(k = k[1], coef = sum(coef), .groups = "drop") |>
         as.data.table()
+    },
+    #' @description
+    #' Influence terms of per-stratum rhh values: the three CIF terms of `rg_terms` with the rhh
+    #' gradient, and no h2 terms, since rhh does not read h2.
+    #'
+    #' @param units Data.table as for `rg_terms`, without the h2 columns.
+    #' @param rc Relationship coefficient.
+    #' @returns A term table.
+    rhh_terms = function(units, rc) {
+      self$cif_terms(units, self$calculate_rhh_gradient(units$k_pop1, units$k_cross, units$k_pop2, rc))
+    },
+    #' @description
+    #' The terms of the three CIFs an rg or rhh value reads: the trait 1 population and cross CIFs
+    #' at `age_kc`, the trait 2 population CIF at `age_kf`.
+    #'
+    #' @param units Data.table as for `rg_terms`.
+    #' @param grad Matrix with columns `pop1`, `cross` and `pop2`, one row per unit.
+    #' @returns A term table.
+    cif_terms = function(units, grad) {
+      bind_rows(
+        units |> transmute(output, cohort = pop1, stratum, age = age_kc, k = k_pop1, coef = grad[, "pop1"]),
+        units |> transmute(output, cohort = cross, stratum, age = age_kc, k = k_cross, coef = grad[, "cross"]),
+        units |> transmute(output, cohort = pop2, stratum, age = age_kf, k = k_pop2, coef = grad[, "pop2"])
+      )
     },
     #' @description
     #' Complete influence vectors of the outputs of a term table, over pedigree rows.

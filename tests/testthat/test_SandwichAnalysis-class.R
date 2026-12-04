@@ -357,6 +357,40 @@ describe("Pipeline with a pedigree", {
     expect_golden(headline(rg$results), "rg", "rg")
   })
 
+  it("adds rhh, its native SE and its own sandwich columns to rg, per stratum and pooled", {
+    sandwich_columns <- c("sandwich_se", "sandwich_l95", "sandwich_u95")
+    rhh_columns      <- c("rhh", "rhh_se", "rhh_l95", "rhh_u95")
+    rg_args          <- list(
+      h2_t1 = h2_args("trait1"), h2_t2 = h2_args("trait2"), relatedness = 0.5,
+      cif_cross = list(index_trait = "trait1", relatives_trait = "trait2", relatives_kind = "FS",
+                       stratify_columns = list("born_at_year"))
+    )
+
+    for (meta in list(NULL, "fixed", "random")) {
+      args  <- c(rg_args, if (!is.null(meta)) list(meta_analyze = meta))
+      with  <- do.call(Pipeline$new(pool = pool, pedigree = pedigree)$run_rg, args)$results
+      alone <- do.call(Pipeline$new(pool = pool)$run_rg, args)$results
+
+      expect_true(all(rhh_columns %in% names(alone)))
+      expect_equal(with[, setdiff(names(with), c(sandwich_columns, paste0("rhh_", sandwich_columns))), with = FALSE],
+                   alone)
+      expect_true(all(is.finite(with$rhh_sandwich_se)))
+      expect_true(all(with$rhh_sandwich_se != with$sandwich_se))
+      expect_equal(with$rhh_sandwich_l95, with$rhh - 1.96 * with$rhh_sandwich_se)
+      expect_equal(with$rhh_sandwich_u95, with$rhh + 1.96 * with$rhh_sandwich_se)
+      expect_equal(alone$rhh_l95, alone$rhh - 1.96 * alone$rhh_se)
+    }
+
+    per_stratum <- do.call(Pipeline$new(pool = pool)$run_rg, rg_args)$results
+    for (method in c("fixed", "random")) {
+      pooled <- do.call(Pipeline$new(pool = pool)$run_rg, c(rg_args, meta_analyze = method))$results
+      meta   <- Analysis$new()$run_meta(estimates = per_stratum[, .(rhh, rhh_se)], estimate_column = "rhh",
+                                        se_column = "rhh_se")
+      expect_equal(pooled$rhh, meta[[paste0(method, "_meta")]], tolerance = 1e-14)
+      expect_equal(pooled$rhh_se, meta[[paste0(method, "_se")]], tolerance = 1e-14)
+    }
+  })
+
   it("matches the Python sandwich on the last-age pool of h2 and the pooled rg", {
     expect_pooled_golden(pipeline, python)
   })

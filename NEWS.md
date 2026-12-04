@@ -70,6 +70,11 @@
   that row's h2 and SE are finite and the SE is positive. One row per `index_trait` with `n_strata`, `age_min`,
   `age_max`, `h2`, `se`, `l95` and `u95`, plus `sandwich_se`, `sandwich_l95` and `sandwich_u95` with a pedigree.
   `run_h2(meta_analyze=)` pools by age instead, so its last row leaves out every stratum whose table ends earlier.
+- `run_rg` and `run_default_rg` results carry rhh, the liability-scale genetic covariance, with its native
+  `rhh_se`, `rhh_l95` and `rhh_u95` from `calculate_rg`; before, they were computed and dropped. With
+  `meta_analyze`, rhh is pooled with its own inverse-variance weights, as rg is with its own. With a pedigree,
+  rg results also gain a pedigree-pair sandwich SE for rhh: `rhh_sandwich_se`, `rhh_sandwich_l95` and
+  `rhh_sandwich_u95`, per stratum and pooled. The rg sandwich columns keep their names (rwaples/epimight#12).
 
 ## Changed
 

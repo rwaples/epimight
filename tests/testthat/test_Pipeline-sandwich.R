@@ -75,6 +75,7 @@ rg_frozen <- lapply(rg_variants, function(args) {
   estimates[, stratum := as.character(born_at_year)]
   if (!is.null(args$meta_analyze)) {
     estimates[, share := SandwichAnalysis$new()$calculate_meta_shares(rg, rg_se, 1, args$meta_analyze)]
+    estimates[, rhh_share := SandwichAnalysis$new()$calculate_meta_shares(rhh, rhh_se, 1, args$meta_analyze)]
   }
   estimates
 })
@@ -85,14 +86,20 @@ rg_points <- function(tables, args, frozen) {
     if (is.null(method)) h2_at(tables, k, s, a) else pooled_at(tables, k, method, a)
   }
   # Each input at the age rg read it (frozen): kc and krc at age_kc, kf at age_kf, h2 at its own.
-  rg <- mapply(function(s, a_kc, a_kf, a_1, a_2) {
+  values <- mapply(function(s, a_kc, a_kf, a_1, a_2) {
     rg_calc$calculate_rg(
       1, cif_at(tables, pop[1], s, a_kc), cif_at(tables, cross, s, a_kc), cif_at(tables, pop[2], s, a_kf),
       1, 1, 1, h2_value(1, s, a_1), h2_value(2, s, a_2), 0.5
-    )$rg
+    )[, c(rg, rhh)]
   }, frozen$stratum, frozen$age_kc, frozen$age_kf, frozen$age_h2_t1, frozen$age_h2_t2)
+  rg  <- values[1, ]
+  rhh <- values[2, ]
 
-  if (is.null(args$meta_analyze)) setNames(rg, paste0("rg|", frozen$stratum)) else c(`rg|meta` = sum(frozen$share * rg))
+  if (is.null(args$meta_analyze)) {
+    c(setNames(rg, paste0("rg|", frozen$stratum)), setNames(rhh, paste0("rhh|", frozen$stratum)))
+  } else {
+    c(`rg|meta` = sum(frozen$share * rg), `rhh|meta` = sum(frozen$rhh_share * rhh))
+  }
 }
 
 h2_meta <- lapply(c("fixed", "random"), function(method) {
@@ -171,10 +178,13 @@ describe("meta-analyzed sandwich influence", {
     for (name in c("t1_fixed", "t2_random", "both_random")) {
       expect_equal(unname(points[paste0(name, "/rg|", rg_frozen[[name]]$stratum)]), rg_frozen[[name]]$rg,
                    tolerance = 1e-12)
+      expect_equal(unname(points[paste0(name, "/rhh|", rg_frozen[[name]]$stratum)]),
+                   do.call(pipeline$run_rg, rg_variants[[name]])$results$rhh, tolerance = 1e-12)
     }
     for (name in c("meta_fixed", "meta_random")) {
-      expect_equal(points[[paste0(name, "/rg|meta")]], do.call(pipeline$run_rg, rg_variants[[name]])$results$rg,
-                   tolerance = 1e-12)
+      results <- do.call(pipeline$run_rg, rg_variants[[name]])$results
+      expect_equal(points[[paste0(name, "/rg|meta")]], results$rg, tolerance = 1e-12)
+      expect_equal(points[[paste0(name, "/rhh|meta")]], results$rhh, tolerance = 1e-12)
     }
   })
 
