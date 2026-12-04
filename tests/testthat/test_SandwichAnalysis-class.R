@@ -415,6 +415,15 @@ describe("Pipeline with a pedigree", {
 
     expect_true(all(is.finite(results$sandwich_se)))
     expect_false("rhh_sandwich_se" %in% names(results))
+
+    for (method in c("fixed", "random")) {
+      pooled <- do.call(fresh$run_rg, c(args, meta_analyze = method))$results
+      plain  <- do.call(Pipeline$new(pool = pool)$run_rg, c(args, meta_analyze = method))$results
+
+      expect_equal(pooled$rg, plain$rg)
+      expect_true(is.finite(pooled$sandwich_se))
+      expect_false(any(c("rhh", "rhh_sandwich_se") %in% names(pooled)))
+    }
   })
 
   it("matches the Python sandwich on the last-age pool of h2 and the pooled rg", {

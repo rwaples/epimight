@@ -478,7 +478,10 @@ Pipeline <- R6::R6Class( #nolint
             rename_with(~ paste0(prefix, .), .cols = c(se, l95, u95)) |>
             rename(!!estimate := meta)
         }
-        rg_meta <- bind_cols(meta("rg", "se", ""), meta("rhh", "rhh_se", "rhh_"))
+        rg_meta <- meta("rg", "se", "")
+
+        # A per-stratum table cached through add_results before rg results carried rhh has no rhh.
+        if ("rhh" %in% names(rg$results)) rg_meta <- bind_cols(rg_meta, meta("rhh", "rhh_se", "rhh_"))
 
         self$add_results("rg", rg_meta, args)
 
