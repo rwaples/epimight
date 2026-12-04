@@ -381,6 +381,17 @@ describe("Pipeline with a pedigree", {
       expect_equal(alone$rhh_l95, alone$rhh - 1.96 * alone$rhh_se)
     }
 
+    # Each row's rhh sandwich is its own stratum's rhh output, not another stratum's or rg's.
+    fresh    <- Pipeline$new(pool = pool, pedigree = pedigree)
+    with     <- do.call(fresh$run_rg, rg_args)$results
+    variance <- pipeline_private(fresh)$sandwich$run(
+      pipeline_private(fresh)$rg_plan(rg_args)$terms, plan_cohorts(fresh, rg_args)
+    )$variance
+    expect_equal(with$rhh_sandwich_se,
+                 sqrt(variance$variance[match(paste0("rhh|", with$born_at_year), variance$output)]))
+    expect_equal(with$sandwich_se,
+                 sqrt(variance$variance[match(paste0("rg|", with$born_at_year), variance$output)]))
+
     per_stratum <- do.call(Pipeline$new(pool = pool)$run_rg, rg_args)$results
     for (method in c("fixed", "random")) {
       pooled <- do.call(Pipeline$new(pool = pool)$run_rg, c(rg_args, meta_analyze = method))$results
@@ -389,6 +400,21 @@ describe("Pipeline with a pedigree", {
       expect_equal(pooled$rhh, meta[[paste0(method, "_meta")]], tolerance = 1e-14)
       expect_equal(pooled$rhh_se, meta[[paste0(method, "_se")]], tolerance = 1e-14)
     }
+  })
+
+  it("adds only the rg sandwich to a cached rg table without rhh", {
+    fresh  <- Pipeline$new(pool = pool, pedigree = pedigree)
+    args   <- list(
+      h2_t1 = h2_args("trait1"), h2_t2 = h2_args("trait2"), relatedness = 0.5,
+      cif_cross = list(index_trait = "trait1", relatives_trait = "trait2", relatives_kind = "FS",
+                       stratify_columns = list("born_at_year"))
+    )
+    old    <- do.call(Pipeline$new(pool = pool)$run_rg, args)$results[, !c("rhh", "rhh_se", "rhh_l95", "rhh_u95")]
+    fresh$add_results("rg", old, args)
+    results <- do.call(fresh$run_rg, args)$results
+
+    expect_true(all(is.finite(results$sandwich_se)))
+    expect_false("rhh_sandwich_se" %in% names(results))
   })
 
   it("matches the Python sandwich on the last-age pool of h2 and the pooled rg", {

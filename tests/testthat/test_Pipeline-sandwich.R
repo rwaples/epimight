@@ -272,7 +272,7 @@ describe("add_sandwich_columns", {
       results <- private$add_sandwich_columns(
         data.table(h2 = c(0.3, 0.4, 0.5)), c("a", "b", NA), fit$variance, "h2"
       ),
-      "1 sandwich variance"
+      "1 h2 sandwich variance"
     )
     expect_equal(results$sandwich_se, c(0.02, NA, NA))
     expect_equal(results$sandwich_l95, c(0.3 - 1.96 * 0.02, NA, NA))

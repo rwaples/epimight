@@ -519,7 +519,8 @@ Pipeline <- R6::R6Class( #nolint
 
         out$results <- private$add_sandwich_columns(out$results, plan$output, fit$variance, kind$estimate)
 
-        if (!is.null(plan$rhh_output)) {
+        # A table cached through add_results before rg results carried rhh has no rhh column.
+        if (!is.null(plan$rhh_output) && "rhh" %in% names(out$results)) {
           out$results <- private$add_sandwich_columns(out$results, plan$rhh_output, fit$variance, "rhh", "rhh_")
         }
 
@@ -555,7 +556,7 @@ Pipeline <- R6::R6Class( #nolint
       negative <- !is.na(variance) & variance < 0
 
       if (any(negative)) {
-        warning(sum(negative), " sandwich variance(s) came out negative and are reported as NA")
+        warning(sum(negative), " ", estimate, " sandwich variance(s) came out negative and are reported as NA")
       }
 
       # Locals named so that no results column shadows them inside mutate (`se` would).
