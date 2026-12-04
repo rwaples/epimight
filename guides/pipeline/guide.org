@@ -688,8 +688,9 @@ strata whose h2 tables end at ages 63, 73 and 73. The pooled table's last row, a
 pools the two strata that reach 73 only; the third stratum's last h2, at 63, is in no row
 after age 63.
 
-~run_h2_pooled~ instead pools each stratum's h2 at that stratum's own last age, the
-*last-age pool*. In the example it pools the h2 at 63, 73 and 73 into one row:
+~run_h2_pooled~ instead pools each stratum's h2 at the end of that stratum's own h2 table,
+the last age its population and family-history CIF tables share: the *last-age pool*. In the
+example it pools the h2 at 63, 73 and 73 into one row:
 
 #+BEGIN_SRC R :exports code :results output :tangle no
 pooled_h2 <- pipeline$run_h2_pooled(
@@ -711,8 +712,10 @@ pooled_h2 <- pipeline$run_h2_pooled(
 It takes the arguments of ~run_h2~ without ~meta_analyze~, and needs ~stratify_columns~.
 ~method~ is ~"fixed"~ (the default) or ~"random"~, weighted as in ~meta_analyze~, except
 that the random-effects variance between strata is taken over the entering rows only.
-Each stratum's row is the one ~run_h2~ returns at that stratum's last age. A stratum enters
-the pool when that row's ~h2~ and ~se~ are finite and its ~se~ is positive. ~"random"~ needs
+Each stratum's row is the one ~run_h2~ returns at the end of that stratum's h2 table. A
+stratum enters the pool when ~run_h2~ has a row there and its ~se~ is positive. ~run_h2~ drops
+the rows whose h2 is not above 1e-10 or whose ~se~ or interval is not finite; a stratum whose
+row at its table end was dropped stays out of the pool, and no earlier h2 of it is read. ~"random"~ needs
 at least two strata to enter; with one stratum, ~"fixed"~ returns that stratum's own h2 and
 ~se~. The result has one row per index trait:
 
@@ -720,16 +723,16 @@ at least two strata to enter; with one stratum, ~"fixed"~ returns that stratum's
 |-------------+------------------------------------------------|
 | index_trait | The index trait                                |
 | n_strata    | The number of strata pooled                    |
-| age_min     | The youngest of the pooled strata's last ages  |
-| age_max     | The oldest of the pooled strata's last ages    |
+| age_min     | The youngest of the pooled strata's table ends |
+| age_max     | The oldest of the pooled strata's table ends   |
 | h2          | Pooled heritability                            |
 | se          | Standard error of the pooled heritability      |
 | l95         | Lower bound of the 95% confidence interval     |
 | u95         | Upper bound of the 95% confidence interval     |
 
 Use ~meta_analyze~ for h2 by age, across the strata that reach each age. Use ~run_h2_pooled~
-for one h2 that every stratum enters at the end of its own table. With ~"fixed"~, when all
-strata share their last age and every last row enters, the two agree there. The random-effects
+for one h2 that each stratum enters at the end of its own h2 table. With ~"fixed"~, when all
+strata share their table end and every stratum enters, the two agree there. The random-effects
 pools differ even then: ~meta_analyze~ takes the variance between strata over every age.
 
 * Sandwich standard errors
@@ -789,7 +792,9 @@ With a pedigree, every h2 and rg result gains three columns:
 
 They are filled at the headline row only and are ~NA~ on the others:
 
-- h2: each stratum's last age; for ~meta_analyze~, the last age of the meta table.
+- h2: each stratum's row at the end of its h2 table, none for a stratum whose row there was
+  dropped; for ~meta_analyze~, the meta row at the latest age that is some
+  stratum's table end and that the meta table has a row at.
 - ~run_h2_pooled~: its pooled row.
 - rg: every row, each input's influence taken at the age in its ~age_*~ column, and the
   meta-analyzed rg.

@@ -95,25 +95,41 @@ rg_points <- function(tables, args, frozen) {
   if (is.null(args$meta_analyze)) setNames(rg, paste0("rg|", frozen$stratum)) else c(`rg|meta` = sum(frozen$share * rg))
 }
 
-h2_meta <- lapply(c("fixed", "random"), function(method) {
-  args <- sandwich_h2_args("trait1", method)
-  list(args = args, results = do.call(pipeline$run_h2, args)$results)
+# Per stratum, the end of each trait's h2 table: the last age its population and family-history
+# CIF tables share. h2 is read there and never at an earlier row (rwaples/epimight#17).
+table_ends <- lapply(c("trait1", "trait2"), function(trait) {
+  args <- sandwich_h2_args(trait)
+  ages <- function(cif) as.data.table(do.call(pipeline$run_cif, cif)$results)[, .(born_at_year, age)]
+  merge(ages(args$cif_pop), ages(args$cif_fh), by = c("born_at_year", "age"))[
+    , .(age = max(age)), by = born_at_year
+  ][, stratum := as.character(born_at_year)]
 })
 
-# The last-age pool of trait 1: each stratum's eligible last-age row and its share, frozen.
-h2_pool <- lapply(c(fixed = "fixed", random = "random"), function(method) {
-  args <- c(sandwich_h2_args("trait1"), method = method)
-  last <- local_h2[[1]][, .SD[age == max(age)], by = stratum][is.finite(h2) & is.finite(se) & se > 0]
-  last[, share := SandwichAnalysis$new()$calculate_meta_shares(h2, se, 1, method)]
-  list(args = args, last = last, results = do.call(pipeline$run_h2_pooled, args)$results)
+# The meta-analyzed h2 of trait 1, headlined at the latest table end that the meta table has a row at.
+h2_meta <- lapply(c("fixed", "random"), function(method) {
+  args    <- sandwich_h2_args("trait1", method)
+  results <- do.call(pipeline$run_h2, args)$results
+  list(args = args, results = results, headline = max(intersect(table_ends[[1]]$age, results$age)))
 })
+
+# The last-age pool of each trait: each stratum's eligible row at its table end and its share, frozen.
+# Trait 2 has a stratum whose row at its table end was dropped, and that stratum does not enter.
+h2_pool <- list()
+for (k in 1:2) for (method in c("fixed", "random")) {
+  args <- c(sandwich_h2_args(paste0("trait", k)), method = method)
+  last <- local_h2[[k]][table_ends[[k]], on = .(stratum, age), nomatch = NULL][is.finite(h2) & is.finite(se) & se > 0]
+  last[, share := SandwichAnalysis$new()$calculate_meta_shares(h2, se, 1, method)]
+  h2_pool[[paste0("t", k, "_", method)]] <- list(
+    k = k, args = args, last = last, results = do.call(pipeline$run_h2_pooled, args)$results
+  )
+}
 
 # Every functional's value with person weights scaled by `m`, named "<variant>/<output>".
 oracle_points <- function(m) {
   tables <- oracle_tables(m)
-  h2     <- vapply(h2_meta, function(x) pooled_at(tables, 1, x$args$meta_analyze, max(x$results$age)), numeric(1))
+  h2     <- vapply(h2_meta, function(x) pooled_at(tables, 1, x$args$meta_analyze, x$headline), numeric(1))
   pool   <- vapply(h2_pool, function(x) {
-    sum(x$last$share * mapply(function(s, a) h2_at(tables, 1, s, a), x$last$stratum, x$last$age))
+    sum(x$last$share * mapply(function(s, a) h2_at(tables, x$k, s, a), x$last$stratum, x$last$age))
   }, numeric(1))
   rg     <- Map(function(args, frozen, name) {
     points <- rg_points(tables, args, frozen)
@@ -157,16 +173,22 @@ describe("meta-analyzed sandwich influence", {
 
   it("covers strata with different rg ages and last ages, and pooled h2 with dropped strata", {
     expect_gt(uniqueN(rg_frozen$t1_fixed$age_kc), 1)
-    expect_gt(uniqueN(h2_pool$fixed$last$age), 1)
-    a_star <- max(h2_meta[[1]]$results$age)
+    expect_gt(uniqueN(h2_pool$t1_fixed$last$age), 1)
+    a_star <- h2_meta[[1]]$headline
     expect_lt(nrow(local_h2[[1]][age == a_star]), uniqueN(local_h2[[1]]$stratum))
+    # A trait 2 stratum whose row at its table end was dropped, with an earlier row to step back to.
+    expect_gt(nrow(table_ends[[2]][!local_h2[[2]], on = .(stratum, age)][stratum %in% local_h2[[2]]$stratum]), 0)
+    expect_lt(h2_pool$t2_fixed$results$n_strata, uniqueN(local_h2[[2]]$stratum))
   })
 
   it("reproduces the pipeline's points with the frozen shares and ages", {
-    expect_equal(points[["h2_fixed/meta"]], tail(h2_meta[[1]]$results[order(age)], 1)$h2, tolerance = 1e-12)
-    expect_equal(points[["h2_random/meta"]], tail(h2_meta[[2]]$results[order(age)], 1)$h2, tolerance = 1e-12)
-    expect_equal(points[["h2_pool_fixed/pool"]], h2_pool$fixed$results$h2, tolerance = 1e-12)
-    expect_equal(points[["h2_pool_random/pool"]], h2_pool$random$results$h2, tolerance = 1e-12)
+    for (x in h2_meta) {
+      expect_equal(points[[paste0("h2_", x$args$meta_analyze, "/meta")]], x$results[age == x$headline]$h2,
+                   tolerance = 1e-12)
+    }
+    for (name in names(h2_pool)) {
+      expect_equal(points[[paste0("h2_pool_", name, "/pool")]], h2_pool[[name]]$results$h2, tolerance = 1e-12)
+    }
 
     for (name in c("t1_fixed", "t2_random", "both_random")) {
       expect_equal(unname(points[paste0(name, "/rg|", rg_frozen[[name]]$stratum)]), rg_frozen[[name]]$rg,
@@ -251,6 +273,45 @@ describe("with_sandwich_columns", {
     out <- list(metadata = list(analysis_arguments = list(index_trait = "trait1")), results = data.table(cif = 0.1))
 
     expect_error(private$with_sandwich_columns("cif", out), "No sandwich plan for results of type \"cif\"")
+  })
+
+  # rwaples/epimight#17: run_h2's headline is each stratum's row at the end of its h2 table, the last
+  # age its two CIF tables share. A stratum whose row there was dropped gets no headline, not an
+  # earlier row.
+  it("puts run_h2's headline at each stratum's h2 table end, and none where that row was dropped", {
+    args    <- sandwich_h2_args("trait1")
+    ages    <- function(cif) as.data.table(do.call(pipeline$run_cif, cif)$results)[, .(born_at_year, age)]
+    ends    <- merge(ages(args$cif_pop), ages(args$cif_fh), by = c("born_at_year", "age"))[
+      , .(age = max(age)), by = born_at_year
+    ]
+    sandwich_columns <- c("sandwich_se", "sandwich_l95", "sandwich_u95")
+    local   <- as.data.table(do.call(pipeline$run_h2, args)$results)[, !..sandwich_columns]
+    gone    <- ends$born_at_year[1]
+    cut     <- local[!ends[born_at_year == gone], on = .(born_at_year, age)]
+    fresh   <- Pipeline$new(pool = pool, pedigree = pedigree)
+    fresh$add_results("h2", cut, args)
+    out     <- as.data.table(do.call(fresh$run_h2, args)$results)
+
+    expect_gt(nrow(cut[born_at_year == gone]), 0)
+    expect_equal(
+      out[!is.na(sandwich_se), .(born_at_year, age)][order(born_at_year)],
+      ends[born_at_year != gone][order(born_at_year)],
+      ignore_attr = TRUE
+    )
+
+    # With meta_analyze, the headline is the meta row at the latest table end the meta table has a
+    # row at: without a row at the last table end it moves to the next one, and without any it is gone.
+    meta_args <- sandwich_h2_args("trait1", "fixed")
+    meta      <- as.data.table(do.call(pipeline$run_h2, meta_args)$results)[, !..sandwich_columns]
+    top       <- max(ends$age)
+    next_end  <- max(intersect(ends[age < top]$age, meta$age))
+    fresh$add_results("h2", meta[age != top], meta_args)
+
+    expect_equal(max(meta$age), top)
+    expect_equal(as.data.table(do.call(fresh$run_h2, meta_args)$results)[!is.na(sandwich_se), age], next_end)
+
+    fresh$add_results("h2", meta[!(age %in% ends$age)], meta_args)
+    expect_true(all(is.na(do.call(fresh$run_h2, meta_args)$results$sandwich_se)))
   })
 })
 

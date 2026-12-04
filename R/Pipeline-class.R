@@ -235,15 +235,18 @@ Pipeline <- R6::R6Class( #nolint
 
       list(output = private$output_key(prefix, "meta", points$age), terms = terms)
     },
-    # The plan of an h2 results table: each stratum's last age gets an output (with
-    # `meta_analyze`, the meta table's last age); other rows get NA.
+    # The plan of an h2 results table: the row at each stratum's h2 table end gets an output, and a
+    # stratum whose row there was dropped gets none. With `meta_analyze`, the meta row at the latest
+    # age that is some stratum's h2 table end and that the meta table has a row at. Other rows get NA.
     h2_plan = function(args, h2) {
-      stratum <- if ("meta_analyze" %in% names(args)) {
-        rep(".", nrow(h2))
+      meta     <- "meta_analyze" %in% names(args)
+      stratum  <- if (meta) rep(".", nrow(h2)) else private$stratum_key(h2, args$cif_pop$stratify_columns)
+      headline <- if (meta) {
+        ends <- intersect(private$h2_table_end(args, args$cif_pop$stratify_columns)$age, h2$age)
+        h2$age %in% (if (length(ends) > 0) max(ends))
       } else {
-        private$stratum_key(h2, args$cif_pop$stratify_columns)
+        private$at_table_end(h2, args)
       }
-      headline <- private$at_last_age(h2$age, stratum)
       points   <- data.table(stratum = stratum, age = h2$age) |> filter(headline)
       inputs   <- private$h2_terms_at(args, points, "h2")
       output   <- rep(NA_character_, nrow(h2))
@@ -294,26 +297,37 @@ Pipeline <- R6::R6Class( #nolint
 
       list(output = shares$to[1], terms = private$sandwich$compose_terms(terms, shares), cifs = cifs)
     },
-    # The rows a last-age pool reads: each stratum's h2 row at its own last age, as h2_plan picks
-    # it, kept when h2 and SE are finite and SE is positive (run_meta would take SE 0 as an
-    # infinite weight). Adds the `stratum` key.
+    # The rows a last-age pool reads: each stratum's h2 row at the end of its h2 table, as h2_plan
+    # picks it, kept when SE is positive (run_meta would take SE 0 as an infinite weight). A stratum
+    # whose row there was dropped does not enter. Adds the `stratum` key.
     last_age_rows = function(args) {
       local <- do.call(private$native_h2, args[c("cif_pop", "cif_fh", "relatedness")])$results
       last  <- local |>
         mutate(stratum = private$stratum_key(local, args$cif_pop$stratify_columns)) |>
-        filter(private$at_last_age(age, stratum)) |>
+        filter(private$at_table_end(local, args)) |>
         filter(is.finite(h2), is.finite(se), se > 0)
 
-      if (nrow(last) == 0) stop("No stratum has a finite h2 with a positive SE at its last age")
+      if (nrow(last) == 0) stop("No stratum has a usable h2 with a positive SE at the end of its h2 table")
       if (args$method == "random" && nrow(last) < 2) {
         stop("A random-effects pool needs at least 2 eligible strata, found ", nrow(last))
       }
 
       last
     },
-    at_last_age = function(age, stratum) age == stats::ave(age, stratum, FUN = max),
-    # The plan of a last-age pool: each stratum's h2 at its last age, pooled into "h2|pool" with
-    # run_meta's shares.
+    # Whether each row of a stratified h2 table sits at the end of its stratum's h2 table
+    # (h2_table_end), where rg also reads it (rwaples/epimight#17).
+    at_table_end = function(h2, args) {
+      stratify_columns <- args$cif_pop$stratify_columns
+      ends             <- private$h2_table_end(args, stratify_columns)
+
+      h2 |>
+        select(!!!stratify_columns, age) |>
+        left_join(ends |> mutate(at_end = TRUE), by = join_by(!!!stratify_columns, age)) |>
+        pull(at_end) |>
+        (\(at_end) !is.na(at_end))()
+    },
+    # The plan of a last-age pool: each stratum's h2 at the end of its h2 table, pooled into
+    # "h2|pool" with run_meta's shares.
     h2_pooled_plan = function(args) {
       last   <- private$last_age_rows(args)
       local  <- private$h2_terms_at(args, last, "h2")
@@ -959,6 +973,12 @@ Pipeline <- R6::R6Class( #nolint
     #' @description
     #' Produces heritability for the given trait and relative kind.
     #'
+    #' One row per stratum and age at which h2 is above 1e-10 with a finite se and interval. With a
+    #' pedigree, the sandwich columns are filled at each stratum's row at the end of its h2 table, the
+    #' last age its population and family-history CIF tables share; a stratum whose h2 table has no
+    #' row there gets none. With `meta_analyze`, they are filled at the meta row at the latest end of
+    #' any stratum's h2 table that the meta table has a row at.
+    #'
     #' @param cif_pop Analysis arguments for population cumulative incidence. See run_cif for details.
     #' @param cif_fh Analysis arguments for family history cumulative incidence. See run_cif for details.
     #' @param relatedness Relatedness coefficient to use in h2 calculation.
@@ -971,12 +991,14 @@ Pipeline <- R6::R6Class( #nolint
       private$with_sandwich_columns("h2", out)
     },
     #' @description
-    #' Produces heritability pooled across strata, each stratum read at its own last age.
+    #' Produces heritability pooled across strata, each stratum read at the end of its own h2 table.
     #'
-    #' Each stratum's h2 at the last age of its h2 table (the row [run_h2()] gives it) enters
-    #' when its h2 and SE are finite and its SE is positive; the entering rows are pooled by
-    #' inverse-variance weights. `run_h2(meta_analyze=)` instead pools by age, so at its last
-    #' age only the strata whose table reaches that age contribute.
+    #' Each stratum's h2 at the end of its h2 table, the last age its population and family-history
+    #' CIF tables share (the row [run_h2()] gives it there), enters when its SE is positive; the
+    #' entering rows are pooled by inverse-variance weights. A stratum whose h2 table has no row
+    #' there (h2 above 1e-10, with a finite se and interval) does not enter: an earlier h2 is not
+    #' read. `run_h2(meta_analyze=)` instead pools by age, so at its last age only the strata whose
+    #' table reaches that age contribute.
     #'
     #' @param cif_pop Analysis arguments for population cumulative incidence, with `stratify_columns`. See run_cif
     #'   for details.
@@ -986,7 +1008,7 @@ Pipeline <- R6::R6Class( #nolint
     #'   random-effects variance between strata is taken over the entering rows only. Random needs at least two
     #'   entering strata.
     #' @returns A named list with metadata and results: one row per `index_trait` with `n_strata`, the range of
-    #'   the strata's last ages `age_min` and `age_max`, and `h2`, `se`, `l95`, `u95`. With a pedigree, also
+    #'   the pooled strata's h2 table ends `age_min` and `age_max`, and `h2`, `se`, `l95`, `u95`. With a pedigree, also
     #'   `sandwich_se`, `sandwich_l95` and `sandwich_u95`.
     run_h2_pooled = function(...) {
       validator <- do.call(ArgumentsValidator$new, self$validation_rules$h2_pooled$properties)

@@ -16,6 +16,15 @@ pipeline_tte <- read_csv(
 
 pipeline <- Pipeline$new(pool = pipeline_tte)
 
+# Per birth-year stratum, the last age an h2's population and family-history CIF tables share:
+# the end of its h2 table, where run_h2's headline, run_h2_pooled and run_rg read it.
+h2_table_ends <- function(h2_args, from = pipeline) {
+  ages <- function(cif) as.data.table(do.call(from$run_cif, cif)$results)[, .(birth_year, age)]
+  merge(ages(h2_args$cif_pop), ages(h2_args$cif_fh), by = c("birth_year", "age"))[
+    , .(age = max(age)), by = birth_year
+  ]
+}
+
 #=================================================================================
 # Tests
 #=================================================================================
@@ -813,8 +822,20 @@ describe("run_h2_pooled", {
       relatedness = 0.5
     )
   }
-  last_rows <- function(local) {
-    as.data.table(local)[, .SD[age == max(age)], by = birth_year]
+  # run_h2's rows at the end of each stratum's h2 table; a stratum whose row there was dropped has none.
+  end_rows <- function(args) {
+    merge(as.data.table(do.call(pipeline$run_h2, args)$results), h2_table_ends(args), by = c("birth_year", "age"))
+  }
+  # A pipeline of its own whose cache holds a per-stratum h2 table and population and family-history
+  # CIF tables whose h2 tables end at `ends` (birth_year, age), so run_h2_pooled reads the h2 table at
+  # those ages. Its stub CIF tables never reach the shared `pipeline`.
+  cached_pipeline <- function(args, local, ends) {
+    cached <- Pipeline$new(pool = pipeline_tte)
+    cif    <- ends[, .(index_trait = "CAD", birth_year, age)]
+    cached$add_results("cif", cif, args$cif_pop)
+    cached$add_results("cif", cif, args$cif_fh)
+    cached$add_results("h2", local, args)
+    cached
   }
   hand_pool <- function(rows, weight) {
     h2 <- sum(weight * rows$h2) / sum(weight)
@@ -832,21 +853,24 @@ describe("run_h2_pooled", {
     l95         = 0,
     u95         = 1
   )
+  cached_ends <- cached_local[, .(age = max(age)), by = birth_year]
 
-  it("pools each stratum's last-age row of run_h2 with fixed and random weights", {
+  it("pools each stratum's run_h2 row at the end of its h2 table with fixed and random weights", {
     args   <- pooled_args("CAD")
-    last   <- last_rows(do.call(pipeline$run_h2, args)$results)
+    last   <- end_rows(args)
     fixed  <- do.call(pipeline$run_h2_pooled, args)$results
     random <- do.call(pipeline$run_h2_pooled, c(args, method = "random"))$results
 
     expect_gt(uniqueN(last$age), 1)
+    # rwaples/epimight#17: some strata's h2 at their table end was dropped, and they do not enter.
+    expect_lt(nrow(last), uniqueN(do.call(pipeline$run_h2, args)$results$birth_year))
     expect_equal(unlist(fixed[, .(h2, se, l95, u95)]), hand_pool(last, 1 / last$se ^ 2))
     expect_equal(unlist(random[, .(h2, se, l95, u95)]), hand_pool(last, 1 / (last$se ^ 2 + var(last$h2))))
   })
 
-  it("reports the strata pooled and the range of their last ages, without sandwich columns", {
+  it("reports the strata pooled and the range of their h2 table ends, without sandwich columns", {
     args <- pooled_args("SCZ")
-    last <- last_rows(do.call(pipeline$run_h2, args)$results)
+    last <- end_rows(args)
     out  <- do.call(pipeline$run_h2_pooled, args)
 
     expect_named(out$results, c("index_trait", "n_strata", "age_min", "age_max", "h2", "se", "l95", "u95"))
@@ -857,26 +881,37 @@ describe("run_h2_pooled", {
     expect_null(out$metadata$sandwich)
   })
 
-  it("leaves out strata whose last-age h2 or SE is not finite or whose SE is not positive", {
-    pipeline$clear_results()
-    args <- pooled_args("CAD")
-    pipeline$add_results("h2", cached_local, args)
+  it("leaves out strata whose table-end h2 or SE is not finite or whose SE is not positive", {
+    args   <- pooled_args("CAD")
+    cached <- cached_pipeline(args, cached_local, cached_ends)
 
-    fixed  <- do.call(pipeline$run_h2_pooled, args)$results
-    random <- do.call(pipeline$run_h2_pooled, c(args, method = "random"))$results
+    fixed  <- do.call(cached$run_h2_pooled, args)$results
+    random <- do.call(cached$run_h2_pooled, c(args, method = "random"))$results
     last   <- cached_local[c(2, 6)]
 
     expect_equal(fixed$n_strata, 2)
     expect_equal(c(fixed$age_min, fixed$age_max), c(2, 4))
     expect_equal(unlist(fixed[, .(h2, se, l95, u95)]), hand_pool(last, 1 / last$se ^ 2))
     expect_equal(unlist(random[, .(h2, se, l95, u95)]), hand_pool(last, 1 / (last$se ^ 2 + var(last$h2))))
-    pipeline$clear_results()
+  })
+
+  it("leaves out a stratum whose h2 at the end of its h2 table was dropped, not reading an earlier one", {
+    args   <- pooled_args("CAD")
+    # 1990's h2 table ends at 3, where it has no row; its row at 2 is not read (rwaples/epimight#17).
+    cached <- cached_pipeline(args, cached_local, copy(cached_ends)[birth_year == 1990, age := 3])
+    fixed  <- do.call(cached$run_h2_pooled, args)$results
+
+    expect_equal(fixed$n_strata, 1)
+    expect_equal(c(fixed$age_min, fixed$age_max), c(4, 4))
+    expect_equal(c(fixed$h2, fixed$se), c(0.5, 0.2))
   })
 
   it("pools a single eligible stratum as that stratum's own row", {
     single <- Pipeline$new(pool = pipeline_tte[birth_year == 2000])
     args   <- pooled_args("CAD")
-    last   <- last_rows(do.call(single$run_h2, args)$results)
+    last   <- merge(
+      as.data.table(do.call(single$run_h2, args)$results), h2_table_ends(args, single), by = c("birth_year", "age")
+    )
     pooled <- do.call(single$run_h2_pooled, args)$results
 
     expect_equal(nrow(last), 1)
@@ -894,13 +929,11 @@ describe("run_h2_pooled", {
     expect_error(do.call(pipeline$run_h2_pooled, c(pooled_args("CAD"), method = "median")), "not one of allowed values")
     expect_error(do.call(pipeline$run_h2_pooled, c(pooled_args("CAD"), meta_analyze = "fixed")), "not `meta_analyze`")
 
-    pipeline$clear_results()
-    args <- pooled_args("CAD")
-    pipeline$add_results("h2", cached_local[-c(1, 2, 6)], args)
-    expect_error(do.call(pipeline$run_h2_pooled, args), "No stratum has a finite h2")
-    pipeline$add_results("h2", cached_local[-(1:2)], args)
-    expect_error(do.call(pipeline$run_h2_pooled, c(args, method = "random")), "found 1")
-    pipeline$clear_results()
+    args   <- pooled_args("CAD")
+    cached <- cached_pipeline(args, cached_local[-c(1, 2, 6)], cached_ends)
+    expect_error(do.call(cached$run_h2_pooled, args), "No stratum has a usable h2")
+    cached$add_results("h2", cached_local[-(1:2)], args)
+    expect_error(do.call(cached$run_h2_pooled, c(args, method = "random")), "found 1")
   })
 
   it("caches an omitted method as fixed and random separately, until clear_results", {
@@ -1138,14 +1171,6 @@ describe("run_rg", {
     )
     list(h2_t1 = h2, h2_t2 = h2, relatedness = 0.5, cif_cross = h2$cif_fh)
   }
-  # Per stratum, the last age an h2's population and family-history CIF tables share.
-  h2_table_ends <- function(h2_args) {
-    ages <- function(cif) as.data.table(do.call(pipeline$run_cif, cif)$results)[, .(birth_year, age)]
-    merge(ages(h2_args$cif_pop), ages(h2_args$cif_fh), by = c("birth_year", "age"))[
-      , .(age = max(age)), by = birth_year
-    ]
-  }
-
   it("gives rg 1 for a trait with itself in every stratum it reports", {
     for (trait in c("CAD", "SCZ")) {
       rg <- do.call(pipeline$run_rg, self_rg_args(trait))$results

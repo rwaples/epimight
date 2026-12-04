@@ -343,7 +343,7 @@ SandwichAnalysis <- R6::R6Class( #nolint
     #'
     #' The rg calculator reads three CIFs directly and two h2 values. The trait 1 population and
     #' cross CIFs are read at `age_kc`, the trait 2 population CIF at `age_kf`. Each h2 value is
-    #' either that stratum's own h2 at its last age or a pooled h2, and its influence comes in
+    #' either that stratum's own h2 at the end of its h2 table or a pooled h2, and its influence comes in
     #' through the h2 term table and the rg gradient in that h2.
     #'
     #' @param units Data.table with one row per rg value: `output`, `stratum`, the ages `age_kc`

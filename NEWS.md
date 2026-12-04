@@ -2,6 +2,16 @@
 
 ## Changed (breaking)
 
+- `run_h2_pooled` reads each stratum's h2 at the end of its h2 table, the last age its population and
+  family-history CIF tables share, and leaves out a stratum whose h2 table has no row there (h2 above
+  1e-10, with a finite se and interval) (rwaples/epimight#17). `run_h2`'s sandwich columns follow the same
+  rule: they are filled at each stratum's row at its table end, and a stratum whose row there was dropped
+  gets none. With `meta_analyze`, they are filled at the meta row at the latest age that is some stratum's
+  table end and that the meta table has a row at. Before, both read the last row left in the stratum's h2
+  table, which could be decades before the end of follow-up, while rg (since #9) reads the table end. On
+  the package's test pool, stratified by birth year, 17 of 58 CAD and 18 of 54 SCZ parent strata stepped
+  back. The fixed-effects parent pool of CAD now pools 41 strata instead of 58 and moves from 0.0706 to
+  0.0798; that of SCZ pools 36 instead of 54 and moves from 0.0688 to 0.0746.
 - `run_rg` and `run_default_rg` read each h2 at the end of its h2 table, the last age its population and
   family-history CIF tables share, and give a stratum no rg row when its h2
   has no row in its h2 table there (h2 above 1e-10, with a finite se and interval) (rwaples/epimight#9). With `meta_analyze` in an h2 argument, the meta table's h2 at
@@ -65,9 +75,9 @@
 
 ## Added
 
-- `Pipeline$run_h2_pooled()`, the last-age pool of h2: each stratum's h2 at its own last age (the row `run_h2`
-  returns there), pooled across strata with `method = "fixed"` (default) or `"random"` weights. Strata enter when
-  that row's h2 and SE are finite and the SE is positive. One row per `index_trait` with `n_strata`, `age_min`,
+- `Pipeline$run_h2_pooled()`, the last-age pool of h2: each stratum's h2 at the end of its own h2 table (the row
+  `run_h2` returns there), pooled across strata with `method = "fixed"` (default) or `"random"` weights. Strata
+  enter when `run_h2` has that row and its SE is positive. One row per `index_trait` with `n_strata`, `age_min`,
   `age_max`, `h2`, `se`, `l95` and `u95`, plus `sandwich_se`, `sandwich_l95` and `sandwich_u95` with a pedigree.
   `run_h2(meta_analyze=)` pools by age instead, so its last row leaves out every stratum whose table ends earlier.
 
