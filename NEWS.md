@@ -46,6 +46,13 @@
 - `run_cif` stops with "No proband has a cause-1 event … so there is no cumulative incidence" when the
   cohort has no positively weighted cause-1 event. Before, a weighted cohort returned an empty table and
   an unweighted one failed with an internal error.
+- `get_tte`, and so every CIF, h2 and rg call, stops with "`index_trait` must be one string" when
+  `index_trait`, `relatives_trait` or `relatives_kind` holds more than one value or is NA. Before, a vector
+  was compared with the pool's `trait` column element by element and recycled, which selected rows by
+  their position (#14).
+- The pipeline indexes its pool's rows on the first cohort it reads (#14), so reordering or editing the
+  pool in place after that gives wrong cohorts. `get_tte` stops when the rows it reads no longer hold the
+  requested trait and kind or repeat a person; a reorder within one trait can go unnoticed.
 
 ## Added
 
@@ -56,6 +63,10 @@
   `run_h2(meta_analyze=)` pools by age instead, so its last row leaves out every stratum whose table ends earlier.
 
 ## Changed
+
+- The sandwich SEs read each time-to-event cohort through a row index built once per pipeline, not a
+  scan and grouped sort of the whole pool per cohort, and join the relatives with `chmatch`. Results are
+  identical. On a 375,000-person test pedigree with 42 calls, a run takes about half the time (#14).
 
 - The pipeline guide's sandwich section said only per-stratum outputs had been checked for coverage. The
   coverage checks scored the fixed-effect last-age pool of h2 and the fixed-effect pool of per-stratum rg; the

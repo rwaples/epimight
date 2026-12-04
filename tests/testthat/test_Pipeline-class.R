@@ -223,6 +223,121 @@ describe("get_tte", {
   })
 })
 
+describe("get_tte's row index", {
+  # The grouped scan and join that get_tte used before it indexed the pool's rows once, with
+  # #13's inner join.
+  scan_tte <- function(pool, index_trait, relatives_trait = NULL, relatives_kind = NULL,
+                       stratify_columns = list(), use_weighted = TRUE) {
+    columns <- c("person_id", "trait_status", "trait_age", unlist(stratify_columns))
+    it <- index_trait
+    tte <- pool[trait == it][, .SD[1], by = "person_id"][, ..columns]
+    if (is.null(relatives_trait)) return(tte)
+    rt <- relatives_trait
+    rk <- relatives_kind
+    relatives <- pool[trait == rt & relatives_kind == rk]
+    relatives <- relatives[, .SD[1], by = "person_id"]
+    relatives <- relatives[, c("person_id", "relatives_kind", "relatives_n", "relatives_n_trait")]
+    tte <- tte[relatives, on = .(person_id = person_id), nomatch = NULL][relatives_n_trait > 0]
+    if (use_weighted) tte[, weight := ifelse(relatives_n_trait > 0.0, relatives_n_trait / relatives_n, 0.0)]
+    tte
+  }
+  # Ids out of order, a person with two rows of one trait and kind (the first counts), and
+  # p6 with rows of B only, so it has no index row when A is the index trait and is left out.
+  pool <- data.table(
+    person_id = c("p3", "p1", "p2", "p2", "p5", "p4", "p3", "p1", "p2", "p5", "p4", "p6", "p6", "p1", "p3"),
+    trait = c(rep("A", 6), rep("B", 7), "A", "A"),
+    trait_status = c(1L, 0L, 1L, 0L, 2L, 0L, 0L, 1L, 1L, 0L, 1L, 1L, 1L, 0L, 1L),
+    trait_age = c(30, 40, 50, 51, 60, 70, 35, 45, 55, 65, 75, 20, 21, 40, 30),
+    relatives_kind = c(rep("FS", 6), rep("FS", 5), "FS", "HS", "HS", "HS"),
+    relatives_n = c(2L, 1L, 3L, 3L, 1L, 2L, 1L, 2L, 2L, 1L, 3L, 1L, 2L, 1L, 2L),
+    relatives_n_trait = c(1L, 1L, 2L, 0L, 1L, 0L, 1L, 2L, 1L, 0L, 1L, 1L, 1L, 1L, 0L),
+    cohort = c("x", "y", "x", "x", "y", "x", "x", "y", "x", "y", "x", "y", "y", "y", "x")
+  )
+  indexed <- Pipeline$new(pool = copy(pool))
+
+  it("gives the scan's rows, columns and order for every cohort", {
+    cases <- list(
+      list(index_trait = "A"),
+      list(index_trait = "B", stratify_columns = list("cohort")),
+      list(index_trait = "A", relatives_trait = "A", relatives_kind = "FS"),
+      list(index_trait = "A", relatives_trait = "B", relatives_kind = "FS", use_weighted = TRUE),
+      list(index_trait = "B", relatives_trait = "A", relatives_kind = "HS",
+           stratify_columns = list("cohort")),
+      list(index_trait = "A", relatives_trait = "B", relatives_kind = "FS", use_weighted = FALSE),
+      # A stratify column that is also a relatives column: the proband's value stays, and the
+      # relatives' value comes in as i.relatives_n, as the join gave it.
+      list(index_trait = "A", relatives_trait = "B", relatives_kind = "FS",
+           stratify_columns = list("relatives_n"))
+    )
+    for (case in cases) {
+      expect_identical(do.call(indexed$get_tte, case), do.call(scan_tte, c(list(pool), case)),
+                       label = paste(unlist(case), collapse = " "))
+    }
+  })
+
+  it("reads a trait or kind labelled \"\" and never matches a missing one, as the scan did", {
+    odd <- copy(pool)
+    odd[trait == "A", trait := ""]
+    odd[trait == "B" & relatives_kind == "HS", relatives_kind := NA_character_]
+    odd[person_id == "p4", trait := NA_character_]
+    odd_pipeline <- Pipeline$new(pool = copy(odd))
+    for (case in list(list(index_trait = ""),
+                      list(index_trait = "", relatives_trait = "B", relatives_kind = "FS"),
+                      list(index_trait = "B", relatives_trait = "", relatives_kind = "HS"))) {
+      expect_identical(do.call(odd_pipeline$get_tte, case), do.call(scan_tte, c(list(odd), case)),
+                       label = paste(unlist(case), collapse = " "))
+    }
+    expect_equal(nrow(scan_tte(odd, "", "B", "NA")), 0)
+    expect_error(odd_pipeline$get_tte(index_trait = "", relatives_trait = "B", relatives_kind = "NA"),
+                 "No family history TTE data")
+    expect_error(odd_pipeline$get_tte(index_trait = "NA"), "No proband TTE data")
+  })
+
+  it("names relatives columns as the join did, also next to an existing i.<name> column", {
+    named <- copy(pool)[, i.relatives_n := seq_len(.N) + 90L]
+    named_pipeline <- Pipeline$new(pool = copy(named))
+    case <- list(index_trait = "A", relatives_trait = "B", relatives_kind = "FS",
+                 stratify_columns = list("relatives_n", "i.relatives_n"), use_weighted = FALSE)
+    expect_identical(do.call(named_pipeline$get_tte, case), do.call(scan_tte, c(list(named), case)))
+    expect_true("i.relatives_n.1" %in% names(do.call(named_pipeline$get_tte, case)))
+  })
+
+  it("stops on a trait or kind that is not one string", {
+    expect_error(indexed$get_tte(index_trait = c("A", "B")), "`index_trait` must be one string")
+    expect_error(indexed$get_tte(index_trait = "A", relatives_trait = c("A", "B"), relatives_kind = "FS"),
+                 "`relatives_trait` must be one string")
+    expect_error(indexed$get_tte(index_trait = "A", relatives_trait = "B", relatives_kind = NA_character_),
+                 "`relatives_kind` must be one string")
+  })
+
+  it("stops when the pool was reordered in place after it was indexed", {
+    shared <- copy(pool)
+    reordered <- Pipeline$new(pool = shared)
+    expect_silent(reordered$get_tte(index_trait = "A"))
+    setorder(shared, -trait_age)
+    expect_error(reordered$get_tte(index_trait = "A"), "The pool changed after the pipeline indexed it")
+    expect_error(reordered$get_tte(index_trait = "B", relatives_trait = "B", relatives_kind = "FS"),
+                 "The pool changed after the pipeline indexed it")
+  })
+
+  it("indexes the pool on the first cohort it reads, not when it is created", {
+    lazy <- Pipeline$new(pool = copy(pool))
+    expect_null(lazy$.__enclos_env__$private$tte_index)
+    lazy$get_tte(index_trait = "A")
+    expect_false(is.null(lazy$.__enclos_env__$private$tte_index))
+  })
+
+  it("leaves out a relatives row whose person has no index row (#13)", {
+    tte <- indexed$get_tte(index_trait = "A", relatives_trait = "B", relatives_kind = "FS")
+    expect_false("p6" %in% tte$person_id)
+    expect_false(anyNA(tte$trait_status))
+    # B's only HS row is p6's, so the two traits share no person of that kind.
+    expect_equal(nrow(scan_tte(pool, "A", "B", "HS")), 0)
+    expect_error(indexed$get_tte(index_trait = "A", relatives_trait = "B", relatives_kind = "HS"),
+                 "No proband of trait \"A\" has a row for trait \"B\"")
+  })
+})
+
 describe("get_results", {
   it("fails when given parameters are of wrong type", {
     expect_error(pipeline$get_results("cif", NULL))

@@ -11,6 +11,44 @@ Pipeline <- R6::R6Class( #nolint
   "Pipeline",
   private = list(
     pool          = NULL,
+    # The pool rows get_tte reads, built on its first call: each person's first row per trait
+    # (`$probands[[trait]]`) and per trait and relatives kind (`$relatives[[trait]][[kind]]`),
+    # in the order the persons first appear. Rows with a missing trait or kind are left out,
+    # as the `==` scan this replaces never matched them.
+    tte_index = NULL,
+    build_tte_index = function() {
+      first     <- private$pool[, list(row = .I[1]), by = c("trait", "person_id")]
+      relatives <- private$pool[, list(row = .I[1]), by = c("trait", "relatives_kind", "person_id")]
+      relatives <- relatives[!is.na(trait) & !is.na(relatives_kind)]
+
+      list(
+        probands  = split(first$row, first$trait),
+        relatives = lapply(split(relatives, relatives$trait), function(d) split(d$row, d$relatives_kind))
+      )
+    },
+    # The element of `x` named `name`, or NULL; unlike `[[`, it finds the name "".
+    named = function(x, name) {
+      at <- match(name, names(x))
+
+      if (is.na(at)) NULL else x[[at]]
+    },
+    # Pool rows `rows` as get_tte reads them, after checking they still hold `trait` (and
+    # `kind`) once per person: the index points at row numbers, so a pool reordered or edited
+    # in place after the index was built would give rows of other traits or persons. The check
+    # misses a reorder within one trait that moves a person's first row onto another of their
+    # rows of that trait.
+    indexed_rows = function(rows, columns, trait, kind = NULL) {
+      pool <- private$pool
+      ok   <- all(pool$trait[rows] %chin% trait) && !anyDuplicated(pool$person_id[rows]) &&
+        (is.null(kind) || all(pool$relatives_kind[rows] %chin% kind))
+
+      if (!ok) {
+        stop("The pool changed after the pipeline indexed it; don't reorder or edit the pool in place ",
+             "after Pipeline$new")
+      }
+
+      pool[rows, ..columns]
+    },
     analyses      = NULL,
     sandwich      = NULL,
     sandwich_runs = list(),
@@ -507,6 +545,9 @@ Pipeline <- R6::R6Class( #nolint
     #' @seealso [run_default_rg()] For quickly running a full genetic correlation.
     #'
     #' @param pool The pool that contains time-to-event data for all traits and kinds of relatives you want to analyze.
+    #'   The pipeline indexes its rows on the first cohort it reads, so don't reorder or edit it in place
+    #'   afterwards. A cohort read from rows that no longer hold its trait, or that repeat a person, stops
+    #'   with an error, but a reorder within one trait can go unnoticed.
     #' @param pedigree Optional data.table with string columns `person_id`, `mother_id`, `father_id` and an
     #'   optional `twin` (the co-twin's id), with `NA` for an unknown parent. Every `person_id` of the pool needs
     #'   a row. With a pedigree, h2 and rg results gain pedigree-pair sandwich SEs (`sandwich_se`,
@@ -572,6 +613,7 @@ Pipeline <- R6::R6Class( #nolint
 
       args         <- validator$run(...)
       private$pool <- args$pool
+
 
       if (!is.null(args$pedigree)) {
         private$sandwich <- SandwichAnalysis$new(
@@ -723,24 +765,27 @@ Pipeline <- R6::R6Class( #nolint
         }
       }
 
-      tte <- private$pool[
-        trait == args$index_trait
-      ][
-        , .SD[1], by = "person_id"
-      ][
-        , ..columns
-      ]
+      for (label in c("index_trait", "relatives_trait", "relatives_kind")) {
+        value <- args[[label]]
+        if (!is.null(value) && (length(value) != 1 || is.na(value))) {
+          stop("`", label, "` must be one string, not ", length(value), " values")
+        }
+      }
+
+      if (is.null(private$tte_index)) private$tte_index <- private$build_tte_index()
+
+      rows <- private$named(private$tte_index$probands, args$index_trait)
+      tte  <- private$indexed_rows(if (is.null(rows)) integer() else rows, columns, args$index_trait)
 
       if (nrow(tte) == 0) stop(paste0("No proband TTE data found for trait ", args$index_trait))
 
       if (!is.null(args$relatives_trait) && !is.null(args$relatives_kind)) {
-        relatives_tte <- private$pool[
-          trait == args$relatives_trait & relatives_kind == args$relatives_kind
-        ][
-          , .SD[1], by = "person_id"
-        ][
-          , c("person_id", "relatives_kind", "relatives_n", "relatives_n_trait")
-        ]
+        relatives_columns <- c("person_id", "relatives_kind", "relatives_n", "relatives_n_trait")
+        rows <- private$named(private$named(private$tte_index$relatives, args$relatives_trait),
+                              args$relatives_kind)
+        relatives_tte <- private$indexed_rows(
+          if (is.null(rows)) integer() else rows, relatives_columns, args$relatives_trait, args$relatives_kind
+        )
 
         if (nrow(relatives_tte) == 0) {
           stop(paste0(
@@ -749,12 +794,19 @@ Pipeline <- R6::R6Class( #nolint
           ))
         }
 
-        # Inner join: a person with relatives_trait rows but no index_trait row is not a proband.
-        tte <- tte[
-          relatives_tte,
-          on = .(person_id = person_id),
-          nomatch = NULL
-        ]
+        # As `tte[relatives_tte, on = "person_id", nomatch = NULL]`: one row per relatives row whose
+        # person is an index_trait proband (an inner join, rwaples/epimight#13), with the relatives
+        # columns named as the join names them: `i.<name>` when the proband's columns hold the name,
+        # then made unique. A proband has one row, so chmatch finds it without bmerge's sort.
+        at     <- chmatch(relatives_tte$person_id, tte$person_id)
+        shared <- which(!is.na(at))
+        joined <- tte[at[shared]]
+        set(joined, j = "person_id", value = relatives_tte$person_id[shared])
+        added  <- relatives_columns[-1]
+        named  <- ifelse(added %in% columns, paste0("i.", added), added)
+        named  <- make.unique(c(columns, named))[length(columns) + seq_along(added)]
+        for (k in seq_along(added)) set(joined, j = named[k], value = relatives_tte[[added[k]]][shared])
+        tte <- joined
 
         if (nrow(tte) == 0) {
           stop(paste0(
