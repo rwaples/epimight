@@ -2,10 +2,19 @@
 
 ## Changed (breaking)
 
+- `run_rg` and `run_default_rg` read each h2 at the end of its h2 table, the last age its population and
+  family-history CIF tables share, and give a stratum no rg row when its h2
+  has no row in its h2 table there (h2 above 1e-10, with a finite se and interval) (rwaples/epimight#9). With `meta_analyze` in an h2 argument, the meta table's h2 at
+  that age is read and only that pooled row gates the stratum. Before, the h2 was read at the table's last row with a finite, positive
+  h2, which could be decades earlier, while rhh was still read at the end of follow-up. For a trait with
+  itself rg was then not 1: on the package's test pool, stratified by birth year, 17 of 58 CAD and 18 of
+  54 SCZ parent strata had rg from -122.18 to -0.036. Those strata now have no rg row, and every
+  remaining stratum has rg 1.
 - `run_rg` and `run_default_rg` read each input at its own last age. Per stratum, kc and krc at the
   last age the trait 1 population and cross CIFs share, kf at the trait 2 population's last row (its end
-  of follow-up), and each h2 at its table's last row; with `meta_analyze` in an h2 argument, the meta
-  table at that stratum's own last h2 age, so the pooled h2 always includes the stratum. Results gain
+  of follow-up), and each h2 at the end of its h2 table (as the entry above states); with `meta_analyze`
+  in an h2 argument, the meta table at that stratum's own h2 table end, so the pooled h2 always includes
+  the stratum. Results gain
   `age_kc`, `age_kf`, `age_h2_t1` and `age_h2_t2`. Before, all five inputs were read at the last age
   all five tables shared, which the earlier-onset trait sets, so rg
   was biased when the two traits' onsets differ. On 200 simulated replicates with onset midpoints 57
@@ -13,7 +22,7 @@
   0.8711 to 0.9052), and the parent-offspring rg from 0.9556 to 0.9005 (0.8752 to 0.9043). Half-sibling
   and first-cousin rg keep a smaller upward bias at such an onset gap: over 600 replicates of the 57/25
   cell, 0.9206 and 0.9106. A stratum gets rg when the trait 1 population and cross CIFs share an age and
-  both h2 tables have a row, even if the five tables share no age. The sandwich SEs follow each input to
+  both h2 tables have a usable row at their ends, even if the five tables share no age. The sandwich SEs follow each input to
   its age.
 - Every CIF comes from one estimator: `cmprsk::cuminc`'s `cinc` recursion run on weighted counts, with
   weight 1 for a cohort without weights. Before, a cohort with a `weight` column (family-history and

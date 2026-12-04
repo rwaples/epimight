@@ -1126,6 +1126,81 @@ describe("run_rg", {
     expect_equal(rg$l95, rg$rg - 1.96 * rg$se)
     expect_equal(rg$u95, rg$rg + 1.96 * rg$se)
   })
+
+  # rwaples/epimight#9: in these birth-year strata, the parents h2 at the end of some strata's h2
+  # tables is not positive. Reading an earlier h2 there gave rg of a trait with itself far from 1.
+  self_rg_args <- function(trait) {
+    h2 <- list(
+      cif_pop     = list(index_trait = trait, stratify_columns = list("birth_year")),
+      cif_fh      = list(index_trait = trait, relatives_trait = trait, relatives_kind = "parents",
+                         stratify_columns = list("birth_year")),
+      relatedness = 0.5
+    )
+    list(h2_t1 = h2, h2_t2 = h2, relatedness = 0.5, cif_cross = h2$cif_fh)
+  }
+  # Per stratum, the last age an h2's population and family-history CIF tables share.
+  h2_table_ends <- function(h2_args) {
+    ages <- function(cif) as.data.table(do.call(pipeline$run_cif, cif)$results)[, .(birth_year, age)]
+    merge(ages(h2_args$cif_pop), ages(h2_args$cif_fh), by = c("birth_year", "age"))[
+      , .(age = max(age)), by = birth_year
+    ]
+  }
+
+  it("gives rg 1 for a trait with itself in every stratum it reports", {
+    for (trait in c("CAD", "SCZ")) {
+      rg <- do.call(pipeline$run_rg, self_rg_args(trait))$results
+
+      expect_gt(nrow(rg), 0)
+      expect_equal(rg$rg, rep(1, nrow(rg)), tolerance = 1e-10)
+      expect_equal(rg$age_h2_t1, rg$age_kc)
+    }
+  })
+
+  it("drops a stratum whose h2 at the end of its h2 table is not finite and positive", {
+    for (trait in c("CAD", "SCZ")) {
+      args <- self_rg_args(trait)
+      ends <- h2_table_ends(args$h2_t1)
+      h2   <- as.data.table(do.call(pipeline$run_h2, args$h2_t1)$results)
+      kept <- merge(ends, h2[h2 > 0, .(birth_year, age)], by = c("birth_year", "age"))
+      rg   <- do.call(pipeline$run_rg, args)$results
+
+      expect_lt(nrow(kept), uniqueN(h2$birth_year))
+      expect_setequal(rg$birth_year, kept$birth_year)
+    }
+  })
+
+  it("gates a meta-analyzed h2 on the pooled h2 at the stratum's table end, not its own h2", {
+    for (trait in c("CAD", "SCZ")) {
+      args <- self_rg_args(trait)
+      ends <- h2_table_ends(args$h2_t1)
+      own  <- as.data.table(do.call(pipeline$run_h2, args$h2_t1)$results)
+      args$h2_t1$meta_analyze <- "fixed"
+      args$h2_t2$meta_analyze <- "fixed"
+      meta <- as.data.table(do.call(pipeline$run_h2, args$h2_t1)$results)
+      kept <- ends[age %in% meta[h2 > 0, age]]
+      rg   <- do.call(pipeline$run_rg, args)$results
+
+      own_bad <- kept[!own[h2 > 0], on = .(birth_year, age)]$birth_year
+
+      # A kept stratum can still lose its row when calculate_rg is not finite there.
+      expect_true(all(rg$birth_year %in% kept$birth_year))
+      expect_gt(sum(rg$birth_year %in% own_bad), 0)
+    }
+  })
+
+  it("says which h2 is not usable when no stratum has a usable h2 at its table end", {
+    args <- self_rg_args("CAD")
+    ends <- h2_table_ends(args$h2_t1)
+    own  <- as.data.table(do.call(pipeline$run_h2, args$h2_t1)$results)
+    bad  <- ends[!own[h2 > 0], on = .(birth_year, age)]$birth_year
+    keep <- pipeline_tte[!(birth_year %in% setdiff(unique(birth_year), bad))]
+
+    expect_error(
+      do.call(Pipeline$new(pool = keep)$run_rg, args),
+      'No stratum of the h2 for trait "CAD" has a usable h2 at the end of its h2 table',
+      fixed = TRUE
+    )
+  })
 })
 
 describe("run_default_rg", {

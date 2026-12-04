@@ -660,21 +660,20 @@ reach, and reports those ages next to rg:
 |--------------------+-------------------------------------------------------------------------+---------------------------|
 | kc, krc            | The last age the trait 1 population and cross CIF tables share          | ~age_kc~                  |
 | kf and its cases   | The last row of the trait 2 population CIF table, its end of follow-up  | ~age_kf~                  |
-| h2 of trait 1, 2   | The last row of each h2 table; with ~meta_analyze~, the meta table at that age | ~age_h2_t1~, ~age_h2_t2~  |
+| h2 of trait 1, 2   | The last age each h2's two CIF tables share; with ~meta_analyze~, the meta table at that age | ~age_h2_t1~, ~age_h2_t2~  |
 
-A stratum gets an rg row when all four exist and ~calculate_rg~ is finite. The meta-analyzed
+A stratum gets an rg row when all four exist and ~calculate_rg~ is finite. When the h2 table
+has no row at that age, the stratum gets no rg row: the h2 is not read at an earlier age, since
+rhh is read at the end of follow-up and the two ages would not match. For a trait with itself,
+reading an earlier h2 gave rg far from 1, and negative. With ~meta_analyze~ in an h2 argument,
+only the pooled row at that age decides; the stratum's own h2 there is not read. The meta-analyzed
 rg has no age columns, since it pools strata read at different ages.
 
 Every CIF table has a row at its cohort's last follow-up age (CIF rows and standard errors),
-and an h2 table has a row at every age its two CIF tables share where h2 is finite and
-positive. So when a stratum's cohorts all
-end follow-up at one age, and the h2 there is finite and positive, all four inputs are read at
-that age. The ages differ in two cases:
-
-- a cohort ends follow-up early, for example a family-history cohort whose last proband is
-  censored before the population's;
-- an h2 at the end of follow-up is not finite and positive, so the h2 is read at its table's
-  last usable row.
+and an h2 table has a row at every age its two CIF tables share where h2 is above 1e-10 and its
+se and interval are finite. So when a stratum's cohorts all end follow-up at one age and its h2
+tables have a row there, all four inputs are read at that age. The ages differ when a cohort ends follow-up early, for example a family-history
+cohort whose last proband is censored before the population's.
 
 Earlier versions read all five inputs at one age, the last age all five tables shared. The
 trait with the earlier onset sets that age, so the other trait was read before most of its

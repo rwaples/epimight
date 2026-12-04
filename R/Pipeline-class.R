@@ -78,9 +78,10 @@ Pipeline <- R6::R6Class( #nolint
     },
     # The rows calculate_rg reads, one per stratum, each input at its own last age: kc and krc at
     # the last age the trait 1 population and the cross cohort share (`age_kc`), kf at the trait 2
-    # population's last age (`age_kf`), and each h2 at its table's last row (`age_h2_t1`,
-    # `age_h2_t2`; with `meta_analyze`, the meta table at that stratum's own last h2 age). A stratum
-    # enters when all four exist; the h2 tables gate it but no longer set the age kc and kf are read at.
+    # population's last age (`age_kf`), and each h2 at the end of its h2 table (`age_h2_t1`,
+    # `age_h2_t2`; with `meta_analyze`, the meta table at that stratum's own h2 table end). A stratum
+    # enters when all four exist, so not when an h2 table has no row at its end (see h2_last_row); the
+    # h2 tables gate it but do not set the age kc and kf are read at.
     rg_estimates = function(args) {
       stratify_columns <- args$cif_cross$stratify_columns
       join_columns     <- c(list("age"), stratify_columns)
@@ -114,27 +115,39 @@ Pipeline <- R6::R6Class( #nolint
         relatedness = args$relatedness
       )
     },
-    # One h2 per stratum for rg, at the stratum's last age with a finite, positive h2. With
-    # `meta_analyze`, the meta table's h2 at that age, so the pooled h2 always includes the stratum
-    # itself; a stratum whose age has no finite, positive meta h2 drops out alone. Columns
-    # `<prefix>_h2` and `age_h2_<prefix>`, plus the strata.
+    # One h2 per stratum for rg, at the end of its h2 table: the last age the stratum's population and
+    # family-history CIF tables share. A stratum gets a row only when its h2 table has a row there (h2
+    # above `h2_tolerance` with a finite se and interval); reading an earlier h2 would mix ages with
+    # rhh, which is read at the end of follow-up (rwaples/epimight#9). With `meta_analyze`, the meta
+    # table's h2 at that age, gated on that pooled row alone: the stratum's own h2 there is not read,
+    # so the strata kept do not depend on its sign. Columns `<prefix>_h2` and `age_h2_<prefix>`, plus
+    # the strata.
     h2_last_row = function(h2, args, prefix, stratify_columns) {
-      usable <- function(results) results |> filter(is.finite(h2), h2 > 0)
-      meta   <- "meta_analyze" %in% names(args)
-      local  <- if (meta) {
-        sub_args              <- args
-        sub_args$meta_analyze <- NULL
-        do.call(private$native_h2, sub_args)$results
+      sub_args <- args
+      sub_args$meta_analyze <- NULL
+      ends     <- private$h2_table_end(sub_args, stratify_columns)
+      last     <- if ("meta_analyze" %in% names(args)) {
+        ends |> inner_join(h2$results |> select(age, h2), by = join_by(age))
       } else {
-        h2$results
+        ends |> inner_join(h2$results |> select(!!!stratify_columns, age, h2), by = join_by(!!!stratify_columns, age))
       }
-      last <- usable(local) |> self$max_age_by_stratification(stratify_columns) |> select(!!!stratify_columns, age, h2)
 
-      if (meta) {
-        last <- last |> select(-h2) |> inner_join(usable(h2$results) |> select(age, h2), by = join_by(age))
+      if (nrow(last) == 0) {
+        stop(
+          "No stratum of the h2 for trait \"", args$cif_pop$index_trait, "\" has a usable h2 at the end of ",
+          "its h2 table (the last age its population and family-history CIFs share), so there is no rg"
+        )
       }
 
       last |> rename(!!paste0(prefix, "_h2") := "h2", !!paste0("age_h2_", prefix) := "age")
+    },
+    # The last age per stratum that an h2's population and family-history CIF tables share: the
+    # last row of its h2 table before rows are dropped. Columns: the strata and `age`.
+    h2_table_end = function(args, stratify_columns) {
+      ages <- function(cif) do.call(self$run_cif, cif)$results |> select(!!!stratify_columns, age)
+
+      inner_join(ages(args$cif_pop), ages(args$cif_fh), by = join_by(!!!stratify_columns, age)) |>
+        self$max_age_by_stratification(stratify_columns)
     },
     # Joins `y` to `x` on the strata `y` carries: none (a meta-analyzed h2, or no stratification)
     # crosses it with every row of `x`.
@@ -1020,8 +1033,9 @@ Pipeline <- R6::R6Class( #nolint
     #'
     #' Per stratum, each input is read at the latest age its own tables reach: kc and krc at the
     #' last age the trait 1 population and cross CIFs share, kf at the trait 2 population's last
-    #' row, and each h2 at its table's last row (with `meta_analyze`, the meta table at that stratum's own
-    #' last h2 age).
+    #' row, and each h2 at the last age its population and family-history CIF tables share (with
+    #' `meta_analyze`, the meta table at that age). A stratum whose h2 table has no row there (h2 above
+    #' 1e-10, with a finite se and interval) gets no rg row; with `meta_analyze`, the pooled row decides.
     #'
     #' @param cif_cross Analysis arguments for cross trait cumulative incidence. See run_cif for details.
     #' @param h2_t1 Analysis arguments for trait 1 heritability. See run_h2 for details.
