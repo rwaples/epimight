@@ -72,9 +72,11 @@
   `run_h2(meta_analyze=)` pools by age instead, so its last row leaves out every stratum whose table ends earlier.
 - `run_rg` and `run_default_rg` results carry rhh, the liability-scale genetic covariance, with its native
   `rhh_se`, `rhh_l95` and `rhh_u95` from `calculate_rg`; before, they were computed and dropped. With
-  `meta_analyze`, rhh is pooled with its own inverse-variance weights, as rg is with its own. With a pedigree,
-  rg results also gain a pedigree-pair sandwich SE for rhh: `rhh_sandwich_se`, `rhh_sandwich_l95` and
-  `rhh_sandwich_u95`, per stratum and pooled. The rg sandwich columns keep their names (rwaples/epimight#12).
+  `meta_analyze`, rhh is pooled with its own inverse-variance weights, as rg is with its own. With a pedigree
+  and `Pipeline$new(rhh_sandwich = TRUE)`, rg results also gain a pedigree-pair sandwich SE for rhh:
+  `rhh_sandwich_se`, `rhh_sandwich_l95` and `rhh_sandwich_u95`, per stratum and pooled. The rg sandwich columns
+  keep their names (rwaples/epimight#12). It is off by default because it doubles the columns of the pedigree
+  pass: on a synthetic 374,999-row pedigree with 5 strata at 1 thread, `run_rg` took 1.30 times as long with it.
 
 ## Changed
 

@@ -368,8 +368,12 @@ describe("Pipeline with a pedigree", {
 
     for (meta in list(NULL, "fixed", "random")) {
       args  <- c(rg_args, if (!is.null(meta)) list(meta_analyze = meta))
-      with  <- do.call(Pipeline$new(pool = pool, pedigree = pedigree)$run_rg, args)$results
+      with  <- do.call(Pipeline$new(pool = pool, pedigree = pedigree, rhh_sandwich = TRUE)$run_rg, args)$results
       alone <- do.call(Pipeline$new(pool = pool)$run_rg, args)$results
+      off   <- do.call(Pipeline$new(pool = pool, pedigree = pedigree)$run_rg, args)$results
+
+      # Off by default: the rg sandwich is unchanged and there are no rhh sandwich columns.
+      expect_equal(off, with[, !paste0("rhh_", sandwich_columns), with = FALSE])
 
       expect_true(all(rhh_columns %in% names(alone)))
       expect_equal(with[, setdiff(names(with), c(sandwich_columns, paste0("rhh_", sandwich_columns))), with = FALSE],
@@ -382,7 +386,7 @@ describe("Pipeline with a pedigree", {
     }
 
     # Each row's rhh sandwich is its own stratum's rhh output, not another stratum's or rg's.
-    fresh    <- Pipeline$new(pool = pool, pedigree = pedigree)
+    fresh    <- Pipeline$new(pool = pool, pedigree = pedigree, rhh_sandwich = TRUE)
     with     <- do.call(fresh$run_rg, rg_args)$results
     variance <- pipeline_private(fresh)$sandwich$run(
       pipeline_private(fresh)$rg_plan(rg_args)$terms, plan_cohorts(fresh, rg_args)
@@ -402,8 +406,23 @@ describe("Pipeline with a pedigree", {
     }
   })
 
+  it("leaves rhh out of the rg plan by default", {
+    rg_args <- list(
+      h2_t1 = h2_args("trait1"), h2_t2 = h2_args("trait2"), relatedness = 0.5,
+      cif_cross = list(index_trait = "trait1", relatives_trait = "trait2", relatives_kind = "FS",
+                       stratify_columns = list("born_at_year"))
+    )
+
+    for (meta in list(NULL, "fixed")) {
+      plan <- pipeline_private(pipeline)$rg_plan(c(rg_args, if (!is.null(meta)) list(meta_analyze = meta)))
+
+      expect_null(plan$rhh_output)
+      expect_false(any(startsWith(plan$terms$output, "rhh|")))
+    }
+  })
+
   it("adds only the rg sandwich to a cached rg table without rhh", {
-    fresh  <- Pipeline$new(pool = pool, pedigree = pedigree)
+    fresh  <- Pipeline$new(pool = pool, pedigree = pedigree, rhh_sandwich = TRUE)
     args   <- list(
       h2_t1 = h2_args("trait1"), h2_t2 = h2_args("trait2"), relatedness = 0.5,
       cif_cross = list(index_trait = "trait1", relatives_trait = "trait2", relatives_kind = "FS",

@@ -52,6 +52,7 @@ Pipeline <- R6::R6Class( #nolint
     analyses      = NULL,
     sandwich      = NULL,
     sandwich_runs = list(),
+    rhh_sandwich  = FALSE,
     results       = list(
       cif       = list(),
       h2        = list(),
@@ -252,9 +253,10 @@ Pipeline <- R6::R6Class( #nolint
 
       list(output = output, terms = inputs$terms, cifs = list(args$cif_pop, args$cif_fh))
     },
-    # The plan of an rg analysis: one rg and one rhh output per stratum, pooled into "rg|meta" and
-    # "rhh|meta" with run_meta's shares when `meta_analyze` is set. Each input's influence is taken
-    # at the age rg read it. `rhh_output` names the rhh output behind each row.
+    # The plan of an rg analysis: one rg output per stratum, and with `rhh_sandwich` one rhh output
+    # per stratum, pooled into "rg|meta" and "rhh|meta" with each estimate's own run_meta shares
+    # when `meta_analyze` is set. Each input's influence is taken at the age rg read it.
+    # `rhh_output` names the rhh output behind each row, NULL without `rhh_sandwich`.
     rg_plan = function(args) {
       sub_args              <- args
       sub_args$meta_analyze <- NULL
@@ -278,33 +280,47 @@ Pipeline <- R6::R6Class( #nolint
         )
       t1    <- private$h2_terms_at(args$h2_t1, data.table(stratum = strata, age = estimates$age_h2_t1), "t1")
       t2    <- private$h2_terms_at(args$h2_t2, data.table(stratum = strata, age = estimates$age_h2_t2), "t2")
-      units     <- units |> mutate(h2_t1_output = t1$output, h2_t2_output = t2$output)
-      rhh_units <- units |> mutate(output = private$output_key("rhh", strata))
-      rg_terms  <- private$sandwich$rg_terms(units, bind_rows(t1$terms, t2$terms), args$relatedness)
-      rhh_terms <- private$sandwich$rhh_terms(rhh_units, args$relatedness)
-      cifs      <- list(args$h2_t1$cif_pop, args$h2_t1$cif_fh, args$h2_t2$cif_pop, args$h2_t2$cif_fh, args$cif_cross)
+      units <- units |> mutate(h2_t1_output = t1$output, h2_t2_output = t2$output)
+      cifs  <- list(args$h2_t1$cif_pop, args$h2_t1$cif_fh, args$h2_t2$cif_pop, args$h2_t2$cif_fh, args$cif_cross)
+      plans <- list(rg = list(
+        output = units$output,
+        terms  = private$sandwich$rg_terms(units, bind_rows(t1$terms, t2$terms), args$relatedness),
+        point  = estimates$rg,
+        se     = estimates$rg_se
+      ))
 
-      if (!("meta_analyze" %in% names(args))) {
-        return(list(
-          output = units$output, rhh_output = rhh_units$output, terms = bind_rows(rg_terms, rhh_terms), cifs = cifs
-        ))
+      if (private$rhh_sandwich) {
+        rhh_units  <- units |> mutate(output = private$output_key("rhh", strata))
+        plans$rhh <- list(
+          output = rhh_units$output,
+          terms  = private$sandwich$rhh_terms(rhh_units, args$relatedness),
+          point  = estimates$rhh,
+          se     = estimates$rhh_se
+        )
       }
 
-      # Each pool uses its own estimate's run_meta shares, as native_rg pools them.
-      pool <- function(terms, from, estimate, se, prefix) {
-        shares <- data.table(
-          from = from,
-          to   = private$output_key(prefix, "meta"),
-          coef = private$sandwich$calculate_meta_shares(estimate, se, rep(1, length(from)), args$meta_analyze)
-        ) |>
-          filter(!is.na(coef))
+      if ("meta_analyze" %in% names(args)) {
+        # Each estimate is pooled with its own run_meta shares, as native_rg pools it.
+        plans <- Map(function(plan, prefix) {
+          shares <- data.table(
+            from = plan$output,
+            to   = private$output_key(prefix, "meta"),
+            coef = private$sandwich$calculate_meta_shares(
+              plan$point, plan$se, rep(1, length(plan$output)), args$meta_analyze
+            )
+          ) |>
+            filter(!is.na(coef))
 
-        list(output = shares$to[1], terms = private$sandwich$compose_terms(terms, shares))
+          list(output = shares$to[1], terms = private$sandwich$compose_terms(plan$terms, shares))
+        }, plans, names(plans))
       }
-      rg  <- pool(rg_terms, units$output, estimates$rg, estimates$rg_se, "rg")
-      rhh <- pool(rhh_terms, rhh_units$output, estimates$rhh, estimates$rhh_se, "rhh")
 
-      list(output = rg$output, rhh_output = rhh$output, terms = bind_rows(rg$terms, rhh$terms), cifs = cifs)
+      list(
+        output     = plans$rg$output,
+        rhh_output = plans$rhh$output,
+        terms      = bind_rows(lapply(plans, `[[`, "terms")),
+        cifs       = cifs
+      )
     },
     # The rows a last-age pool reads: each stratum's h2 row at its own last age, as h2_plan picks
     # it, kept when h2 and SE are finite and SE is positive (run_meta would take SE 0 as an
@@ -594,9 +610,11 @@ Pipeline <- R6::R6Class( #nolint
     #' @param pedigree Optional data.table with string columns `person_id`, `mother_id`, `father_id` and an
     #'   optional `twin` (the co-twin's id), with `NA` for an unknown parent. Every `person_id` of the pool needs
     #'   a row. With a pedigree, h2 and rg results gain pedigree-pair sandwich SEs (`sandwich_se`,
-    #'   `sandwich_l95`, `sandwich_u95`) at their headline age, and rg results also gain them for
-    #'   rhh (`rhh_sandwich_se`, `rhh_sandwich_l95`, `rhh_sandwich_u95`).
+    #'   `sandwich_l95`, `sandwich_u95`) at their headline age.
     #' @param max_degree Highest kinship degree of the related pairs the sandwich SEs sum over, 1 to 5 (default 3).
+    #' @param rhh_sandwich With a pedigree, also give rg results a sandwich SE for rhh (`rhh_sandwich_se`,
+    #'   `rhh_sandwich_l95`, `rhh_sandwich_u95`). Off by default: it doubles the columns of the pedigree pass,
+    #'   which made `run_rg` take 1.30 times as long on a synthetic 374,999-row pedigree.
     initialize = function(...) {
       validator <- ArgumentsValidator$new(
         pool = list(
@@ -652,11 +670,16 @@ Pipeline <- R6::R6Class( #nolint
           minimum = 1,
           maximum = 5,
           default = 3L
+        ),
+        rhh_sandwich = list(
+          type    = "logical",
+          default = FALSE
         )
       )
 
-      args         <- validator$run(...)
-      private$pool <- args$pool
+      args                 <- validator$run(...)
+      private$pool         <- args$pool
+      private$rhh_sandwich <- isTRUE(args$rhh_sandwich)
 
 
       if (!is.null(args$pedigree)) {
