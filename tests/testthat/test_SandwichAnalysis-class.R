@@ -357,6 +357,94 @@ describe("Pipeline with a pedigree", {
     expect_golden(headline(rg$results), "rg", "rg")
   })
 
+  it("adds rhh, its native SE and its own sandwich columns to rg, per stratum and pooled", {
+    sandwich_columns <- c("sandwich_se", "sandwich_l95", "sandwich_u95")
+    rhh_columns      <- c("rhh", "rhh_se", "rhh_l95", "rhh_u95")
+    rg_args          <- list(
+      h2_t1 = h2_args("trait1"), h2_t2 = h2_args("trait2"), relatedness = 0.5,
+      cif_cross = list(index_trait = "trait1", relatives_trait = "trait2", relatives_kind = "FS",
+                       stratify_columns = list("born_at_year"))
+    )
+
+    for (meta in list(NULL, "fixed", "random")) {
+      args  <- c(rg_args, if (!is.null(meta)) list(meta_analyze = meta))
+      with  <- do.call(Pipeline$new(pool = pool, pedigree = pedigree, rhh_sandwich = TRUE)$run_rg, args)$results
+      alone <- do.call(Pipeline$new(pool = pool)$run_rg, args)$results
+      off   <- do.call(Pipeline$new(pool = pool, pedigree = pedigree)$run_rg, args)$results
+
+      # Off by default: the rg sandwich is unchanged and there are no rhh sandwich columns.
+      expect_equal(off, with[, !paste0("rhh_", sandwich_columns), with = FALSE])
+
+      expect_true(all(rhh_columns %in% names(alone)))
+      expect_equal(with[, setdiff(names(with), c(sandwich_columns, paste0("rhh_", sandwich_columns))), with = FALSE],
+                   alone)
+      expect_true(all(is.finite(with$rhh_sandwich_se)))
+      expect_true(all(with$rhh_sandwich_se != with$sandwich_se))
+      expect_equal(with$rhh_sandwich_l95, with$rhh - 1.96 * with$rhh_sandwich_se)
+      expect_equal(with$rhh_sandwich_u95, with$rhh + 1.96 * with$rhh_sandwich_se)
+      expect_equal(alone$rhh_l95, alone$rhh - 1.96 * alone$rhh_se)
+    }
+
+    # Each row's rhh sandwich is its own stratum's rhh output, not another stratum's or rg's.
+    fresh    <- Pipeline$new(pool = pool, pedigree = pedigree, rhh_sandwich = TRUE)
+    with     <- do.call(fresh$run_rg, rg_args)$results
+    variance <- pipeline_private(fresh)$sandwich$run(
+      pipeline_private(fresh)$rg_plan(rg_args)$terms, plan_cohorts(fresh, rg_args)
+    )$variance
+    expect_equal(with$rhh_sandwich_se,
+                 sqrt(variance$variance[match(paste0("rhh|", with$born_at_year), variance$output)]))
+    expect_equal(with$sandwich_se,
+                 sqrt(variance$variance[match(paste0("rg|", with$born_at_year), variance$output)]))
+
+    per_stratum <- do.call(Pipeline$new(pool = pool)$run_rg, rg_args)$results
+    for (method in c("fixed", "random")) {
+      pooled <- do.call(Pipeline$new(pool = pool)$run_rg, c(rg_args, meta_analyze = method))$results
+      meta   <- Analysis$new()$run_meta(estimates = per_stratum[, .(rhh, rhh_se)], estimate_column = "rhh",
+                                        se_column = "rhh_se")
+      expect_equal(pooled$rhh, meta[[paste0(method, "_meta")]], tolerance = 1e-14)
+      expect_equal(pooled$rhh_se, meta[[paste0(method, "_se")]], tolerance = 1e-14)
+    }
+  })
+
+  it("leaves rhh out of the rg plan by default", {
+    rg_args <- list(
+      h2_t1 = h2_args("trait1"), h2_t2 = h2_args("trait2"), relatedness = 0.5,
+      cif_cross = list(index_trait = "trait1", relatives_trait = "trait2", relatives_kind = "FS",
+                       stratify_columns = list("born_at_year"))
+    )
+
+    for (meta in list(NULL, "fixed")) {
+      plan <- pipeline_private(pipeline)$rg_plan(c(rg_args, if (!is.null(meta)) list(meta_analyze = meta)))
+
+      expect_null(plan$rhh_output)
+      expect_false(any(startsWith(plan$terms$output, "rhh|")))
+    }
+  })
+
+  it("adds only the rg sandwich to a cached rg table without rhh", {
+    fresh  <- Pipeline$new(pool = pool, pedigree = pedigree, rhh_sandwich = TRUE)
+    args   <- list(
+      h2_t1 = h2_args("trait1"), h2_t2 = h2_args("trait2"), relatedness = 0.5,
+      cif_cross = list(index_trait = "trait1", relatives_trait = "trait2", relatives_kind = "FS",
+                       stratify_columns = list("born_at_year"))
+    )
+    old    <- do.call(Pipeline$new(pool = pool)$run_rg, args)$results[, !c("rhh", "rhh_se", "rhh_l95", "rhh_u95")]
+    fresh$add_results("rg", old, args)
+    results <- do.call(fresh$run_rg, args)$results
+
+    expect_true(all(is.finite(results$sandwich_se)))
+    expect_false("rhh_sandwich_se" %in% names(results))
+
+    for (method in c("fixed", "random")) {
+      pooled <- do.call(fresh$run_rg, c(args, meta_analyze = method))$results
+      plain  <- do.call(Pipeline$new(pool = pool)$run_rg, c(args, meta_analyze = method))$results
+
+      expect_equal(pooled$rg, plain$rg)
+      expect_true(is.finite(pooled$sandwich_se))
+      expect_false(any(c("rhh", "rhh_sandwich_se") %in% names(pooled)))
+    }
+  })
+
   it("matches the Python sandwich on the last-age pool of h2 and the pooled rg", {
     expect_pooled_golden(pipeline, python)
   })

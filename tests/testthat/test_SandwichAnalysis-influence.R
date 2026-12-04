@@ -38,8 +38,8 @@ chain_points <- function(cohorts, ages) {
     k  <- shipped_cifs(cohorts, s, ages[[s]])
     h1 <- h2_calc$calculate_h2(1, k[["pop1"]], k[["fh1"]], 1, 1, rc)$h2
     h2 <- h2_calc$calculate_h2(1, k[["pop2"]], k[["fh2"]], 1, 1, rc)$h2
-    rg <- rg_calc$calculate_rg(1, k[["pop1"]], k[["cross"]], k[["pop2"]], 1, 1, 1, h1, h2, rc)$rg
-    setNames(c(h1, h2, rg), paste0(c("h2_1@", "h2_2@", "rg@"), s))
+    r  <- rg_calc$calculate_rg(1, k[["pop1"]], k[["cross"]], k[["pop2"]], 1, 1, 1, h1, h2, rc)
+    setNames(c(h1, h2, r$rg, r$rhh), paste0(c("h2_1@", "h2_2@", "rg@", "rhh@"), s))
   }))
 }
 
@@ -118,15 +118,23 @@ describe("per-stratum h2 and rg influence", {
     sandwich$h2_terms(units[, .(output = paste0("h2_2@", stratum), stratum, age, pop = "pop2", fh = "fh2",
                        k_pop = k_pop2, k_fh = k_fh2)], rc)
   )
-  rg <- sandwich$rg_terms(
-    units[, .(output = paste0("rg@", stratum), stratum, age_kc = age, age_kf = age, pop1 = "pop1", cross = "cross",
-              pop2 = "pop2",
-              k_pop1, k_cross, k_pop2, h2_t1, h2_t2,
-              h2_t1_output = paste0("h2_1@", stratum), h2_t2_output = paste0("h2_2@", stratum))],
-    h2, rc
-  )
+  rg_units <- units[, .(output = paste0("rg@", stratum), stratum, age_kc = age, age_kf = age, pop1 = "pop1",
+                        cross = "cross", pop2 = "pop2", k_pop1, k_cross, k_pop2, h2_t1, h2_t2,
+                        h2_t1_output = paste0("h2_1@", stratum), h2_t2_output = paste0("h2_2@", stratum))]
+  rg     <- sandwich$rg_terms(rg_units, h2, rc)
+  rhh    <- sandwich$rhh_terms(copy(rg_units)[, output := paste0("rhh@", stratum)], rc)
   n_rows <- nrow(persons) + 5
-  psi    <- sandwich$assemble_influence(rbind(h2, rg), sandwich_assembly_cohorts(cohorts), n_rows)
+  psi    <- sandwich$assemble_influence(rbind(h2, rg, rhh), sandwich_assembly_cohorts(cohorts), n_rows)
+
+  it("gives rg and rhh the same influence when both h2 are 1 and carry no influence", {
+    unit   <- copy(rg_units)[, `:=`(h2_t1 = 1, h2_t2 = 1)]
+    rg_one <- sandwich$rg_terms(unit, h2[0], rc)
+    both   <- sandwich$assemble_influence(rbind(rg_one, rhh), sandwich_assembly_cohorts(cohorts), n_rows)
+
+    expect_true(all(rhh$coef != 0))
+    expect_equal(both[, paste0("rg@", c("a", "b"))], both[, paste0("rhh@", c("a", "b"))],
+                 tolerance = 1e-8, ignore_attr = TRUE)
+  })
 
   it("matches the Gateaux derivative of every output in every person's weight", {
     set.seed(3)
@@ -203,5 +211,34 @@ describe("calculate_jacobian", {
     # rg = rhh / sqrt(h2_t1 * h2_t2), so d rg / d h2_t1 = -rg / (2 * h2_t1).
     expect_true(all(is.finite(grad)))
     expect_equal(grad[, "h2_t1"], -rg / (2 * h1), tolerance = 1e-6)
+  })
+})
+
+describe("calculate_rhh_gradient", {
+  k_pop1  <- c(0.05, 0.1, 0.3)
+  k_cross <- c(0.09, 0.15, 0.45)
+  k_pop2  <- c(0.02, 0.12, 0.2)
+  rhh_at  <- function(pop1, cross, pop2) rg_calc$calculate_rg(1, pop1, cross, pop2, 1, 1, 1, 1, 1, rc)$rhh
+  h       <- 1e-5
+
+  it("matches a central difference of calculate_rg's rhh in each CIF", {
+    grad <- sandwich$calculate_rhh_gradient(k_pop1, k_cross, k_pop2, rc)
+
+    expect_equal(colnames(grad), c("pop1", "cross", "pop2"))
+    expect_equal(grad[, "pop1"], (rhh_at(k_pop1 + h, k_cross, k_pop2) - rhh_at(k_pop1 - h, k_cross, k_pop2)) / (2 * h),
+                 tolerance = 1e-6)
+    expect_equal(grad[, "cross"], (rhh_at(k_pop1, k_cross + h, k_pop2) - rhh_at(k_pop1, k_cross - h, k_pop2)) / (2 * h),
+                 tolerance = 1e-6)
+    expect_equal(grad[, "pop2"], (rhh_at(k_pop1, k_cross, k_pop2 + h) - rhh_at(k_pop1, k_cross, k_pop2 - h)) / (2 * h),
+                 tolerance = 1e-6)
+  })
+
+  it("is the rg gradient times sqrt(h2_t1 * h2_t2), since rg = rhh / sqrt(h2_t1 * h2_t2)", {
+    h1  <- c(0.2, 0.5, 0.8)
+    h2  <- c(0.6, 0.3, 0.9)
+    rhh <- sandwich$calculate_rhh_gradient(k_pop1, k_cross, k_pop2, rc)
+    rg  <- sandwich$calculate_rg_gradient(k_pop1, k_cross, k_pop2, h1, h2, rc)
+
+    expect_equal(unname(rhh), unname(rg[, c("pop1", "cross", "pop2")] * sqrt(h1 * h2)), tolerance = 1e-6)
   })
 })

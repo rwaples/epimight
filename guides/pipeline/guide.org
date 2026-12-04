@@ -799,6 +799,16 @@ They are filled at the headline row only and are ~NA~ on the others:
 - rg: every row, each input's influence taken at the age in its ~age_*~ column, and the
   meta-analyzed rg.
 
+rg results also carry rhh, the liability-scale genetic covariance ~rg * sqrt(h2_t1 * h2_t2)~,
+with its native ~rhh_se~, ~rhh_l95~ and ~rhh_u95~ from ~calculate_rg~. With a pedigree and
+~Pipeline$new(..., rhh_sandwich = TRUE)~ they gain ~rhh_sandwich_se~, ~rhh_sandwich_l95~ and
+~rhh_sandwich_u95~ on the same rows as the rg columns. It is off by default because it doubles
+the columns of the pedigree pass. rhh reads the three CIFs only, so its influence has no h2
+terms. With ~meta_analyze~, rhh is pooled with its own inverse-variance weights (from
+~rhh_se~), not rg's, and its sandwich holds those weights fixed. rhh comes on rg's rows only:
+a stratum without a usable h2 at the end of either h2 table, or with a non-finite rg, has no
+rg row and so no rhh, though rhh itself needs only the three CIFs.
+
 Points and the native ~se~ do not change. ~metadata$sandwich~ reports the ~batch_size~ and
 the number of ~passes~ over the pedigree.
 
@@ -811,7 +821,9 @@ the number of ~passes~ over the pedigree.
   with no ~meta_analyze~ in ~h2_t1~ or ~h2_t2~). The other pooled outputs are checked against
   derivatives, not coverage: h2 pooled by age (~run_h2(meta_analyze = ...)~), random-effects
   pools, and rg with pooled h2 inputs.
-  Per-stratum h2 and rg have been checked for coverage in one simulated scenario only.
+  Per-stratum h2 and rg have been checked for coverage in one simulated scenario only. The
+  rhh sandwich, per stratum and pooled, has been checked against derivatives only, with no
+  coverage check and no Python golden.
 - The pairs are relatives up to ~max_degree~, all with the same weight. Spouses and shared
   households are not pairs, so shared environment beyond what the relatives' pairs carry is
   not accounted for.
@@ -821,10 +833,11 @@ the number of ~passes~ over the pedigree.
 
 ** Performance
 
-The SE needs one pass over the pedigree per batch of up to 32 headline rows of the call you
-make. The h2 and rg calls the pipeline makes internally skip the SE; calling one of them yourself
-later adds it to the cached result. A pass costs about as much whatever its number of rows, so
-most of the added time is one or two traversals of the pedigree. Each pass holds about 16 bytes
+The SE needs one pass over the pedigree per batch of up to 32 outputs of the call you make: one
+per headline row, two per rg row with ~rhh_sandwich~ (rg and rhh). The h2 and rg calls the pipeline makes
+internally skip the SE; calling one of them yourself later adds it to the cached result. A pass
+costs about as much whatever its number of rows, so most of the added time is one or two
+traversals of the pedigree. Each pass holds about 16 bytes
 per pedigree row and row of output; ~options(epimight.sandwich_batch_bytes = ...)~
 (default 2 GiB) caps that and sets the batch size. The pedigree is trimmed to the probands and
 their ancestors up to ~max_degree - 1~ generations up before the first pass.

@@ -52,6 +52,7 @@ Pipeline <- R6::R6Class( #nolint
     analyses      = NULL,
     sandwich      = NULL,
     sandwich_runs = list(),
+    rhh_sandwich  = FALSE,
     results       = list(
       cif       = list(),
       h2        = list(),
@@ -255,8 +256,10 @@ Pipeline <- R6::R6Class( #nolint
 
       list(output = output, terms = inputs$terms, cifs = list(args$cif_pop, args$cif_fh))
     },
-    # The plan of an rg analysis: one output per stratum, pooled into "rg|meta" with run_meta's
-    # shares when `meta_analyze` is set. Each input's influence is taken at the age rg read it.
+    # The plan of an rg analysis: one rg output per stratum, and with `rhh_sandwich` one rhh output
+    # per stratum, pooled into "rg|meta" and "rhh|meta" with each estimate's own run_meta shares
+    # when `meta_analyze` is set. Each input's influence is taken at the age rg read it.
+    # `rhh_output` names the rhh output behind each row, NULL without `rhh_sandwich`.
     rg_plan = function(args) {
       sub_args              <- args
       sub_args$meta_analyze <- NULL
@@ -281,21 +284,46 @@ Pipeline <- R6::R6Class( #nolint
       t1    <- private$h2_terms_at(args$h2_t1, data.table(stratum = strata, age = estimates$age_h2_t1), "t1")
       t2    <- private$h2_terms_at(args$h2_t2, data.table(stratum = strata, age = estimates$age_h2_t2), "t2")
       units <- units |> mutate(h2_t1_output = t1$output, h2_t2_output = t2$output)
-      terms <- private$sandwich$rg_terms(units, bind_rows(t1$terms, t2$terms), args$relatedness)
       cifs  <- list(args$h2_t1$cif_pop, args$h2_t1$cif_fh, args$h2_t2$cif_pop, args$h2_t2$cif_fh, args$cif_cross)
+      plans <- list(rg = list(
+        output = units$output,
+        terms  = private$sandwich$rg_terms(units, bind_rows(t1$terms, t2$terms), args$relatedness),
+        point  = estimates$rg,
+        se     = estimates$rg_se
+      ))
 
-      if (!("meta_analyze" %in% names(args))) return(list(output = units$output, terms = terms, cifs = cifs))
-
-      shares <- data.table(
-        from = units$output,
-        to   = private$output_key("rg", "meta"),
-        coef = private$sandwich$calculate_meta_shares(
-          estimates$rg, estimates$rg_se, rep(1, nrow(estimates)), args$meta_analyze
+      if (private$rhh_sandwich) {
+        rhh_units  <- units |> mutate(output = private$output_key("rhh", strata))
+        plans$rhh <- list(
+          output = rhh_units$output,
+          terms  = private$sandwich$rhh_terms(rhh_units, args$relatedness),
+          point  = estimates$rhh,
+          se     = estimates$rhh_se
         )
-      ) |>
-        filter(!is.na(coef))
+      }
 
-      list(output = shares$to[1], terms = private$sandwich$compose_terms(terms, shares), cifs = cifs)
+      if ("meta_analyze" %in% names(args)) {
+        # Each estimate is pooled with its own run_meta shares, as native_rg pools it.
+        plans <- Map(function(plan, prefix) {
+          shares <- data.table(
+            from = plan$output,
+            to   = private$output_key(prefix, "meta"),
+            coef = private$sandwich$calculate_meta_shares(
+              plan$point, plan$se, rep(1, length(plan$output)), args$meta_analyze
+            )
+          ) |>
+            filter(!is.na(coef))
+
+          list(output = shares$to[1], terms = private$sandwich$compose_terms(plan$terms, shares))
+        }, plans, names(plans))
+      }
+
+      list(
+        output     = plans$rg$output,
+        rhh_output = plans$rhh$output,
+        terms      = bind_rows(lapply(plans, `[[`, "terms")),
+        cifs       = cifs
+      )
     },
     # The rows a last-age pool reads: each stratum's h2 row at the end of its h2 table, as h2_plan
     # picks it, kept when SE is positive (run_meta would take SE 0 as an infinite weight). A stratum
@@ -467,15 +495,23 @@ Pipeline <- R6::R6Class( #nolint
         sub_args              <- copy(args)
         sub_args$meta_analyze <- NULL
 
-        rg      <- do.call(private$native_rg, sub_args)
-        rg_meta <- private$analyses$core$run_meta(
-          estimates       = rg$results,
-          estimate_column = "rg",
-          se_column       = "se"
-        ) |>
-          rename_with(~ str_remove(., sprintf("^%s_", args$meta_analyze))) |>
-          select(meta, se, l95, u95) |>
-          rename(rg = meta)
+        rg   <- do.call(private$native_rg, sub_args)
+        # rg and rhh are each pooled with their own inverse-variance weights.
+        meta <- function(estimate, se, prefix) {
+          private$analyses$core$run_meta(
+            estimates       = rg$results |> select(all_of(c(estimate, se))) |> rename(se = all_of(se)),
+            estimate_column = estimate,
+            se_column       = "se"
+          ) |>
+            rename_with(~ str_remove(., sprintf("^%s_", args$meta_analyze))) |>
+            select(meta, se, l95, u95) |>
+            rename_with(~ paste0(prefix, .), .cols = c(se, l95, u95)) |>
+            rename(!!estimate := meta)
+        }
+        rg_meta <- meta("rg", "se", "")
+
+        # A per-stratum table cached through add_results before rg results carried rhh has no rhh.
+        if ("rhh" %in% names(rg$results)) rg_meta <- bind_cols(rg_meta, meta("rhh", "rhh_se", "rhh_"))
 
         self$add_results("rg", rg_meta, args)
 
@@ -485,7 +521,10 @@ Pipeline <- R6::R6Class( #nolint
       stratify_columns <- args$cif_cross$stratify_columns
       estimates        <- private$rg_estimates(args)
       rg               <- estimates |>
-        select(!!!stratify_columns, age_kc, age_kf, age_h2_t1, age_h2_t2, rg, se = rg_se, l95 = rg_l95, u95 = rg_u95)
+        select(
+          !!!stratify_columns, age_kc, age_kf, age_h2_t1, age_h2_t2, rg, se = rg_se, l95 = rg_l95, u95 = rg_u95,
+          rhh, rhh_se, rhh_l95, rhh_u95
+        )
 
       if (nrow(rg) == 0) stop("No genetic correlation results produced")
 
@@ -512,6 +551,12 @@ Pipeline <- R6::R6Class( #nolint
         fit  <- private$sandwich$run(plan$terms, private$sandwich_cohorts(plan$cifs, plan$terms))
 
         out$results <- private$add_sandwich_columns(out$results, plan$output, fit$variance, kind$estimate)
+
+        # A table cached through add_results before rg results carried rhh has no rhh column.
+        if (!is.null(plan$rhh_output) && "rhh" %in% names(out$results)) {
+          out$results <- private$add_sandwich_columns(out$results, plan$rhh_output, fit$variance, "rhh", "rhh_")
+        }
+
         private$sandwich_runs[[type]][[key]] <- fit[c("batch_size", "passes")]
         self$add_results(type, out$results, args)
       }
@@ -536,25 +581,26 @@ Pipeline <- R6::R6Class( #nolint
 
       cohorts
     },
-    # Adds `sandwich_se`, `sandwich_l95` and `sandwich_u95` to `results`, whose rows carry the
-    # outputs `output` (NA for none); `variance` has one row per output.
-    add_sandwich_columns = function(results, output, variance, estimate) {
+    # Adds `<prefix>sandwich_se`, `<prefix>sandwich_l95` and `<prefix>sandwich_u95` around the
+    # `estimate` column to `results`, whose rows carry the outputs `output` (NA for none);
+    # `variance` has one row per output.
+    add_sandwich_columns = function(results, output, variance, estimate, prefix = "") {
       variance <- variance$variance[match(output, variance$output)]
       negative <- !is.na(variance) & variance < 0
 
       if (any(negative)) {
-        warning(sum(negative), " sandwich variance(s) came out negative and are reported as NA")
+        warning(sum(negative), " ", estimate, " sandwich variance(s) came out negative and are reported as NA")
       }
 
       # Locals named so that no results column shadows them inside mutate (`se` would).
-      row_variance <- ifelse(negative, NA_real_, variance)
-      point        <- results[[estimate]]
+      row_se <- sqrt(ifelse(negative, NA_real_, variance))
+      point  <- results[[estimate]]
 
       results |>
         mutate(
-          sandwich_se  = sqrt(row_variance),
-          sandwich_l95 = point - 1.96 * sandwich_se,
-          sandwich_u95 = point + 1.96 * sandwich_se
+          !!paste0(prefix, "sandwich_se")  := row_se,
+          !!paste0(prefix, "sandwich_l95") := point - 1.96 * row_se,
+          !!paste0(prefix, "sandwich_u95") := point + 1.96 * row_se
         ) |>
         as.data.table()
     }
@@ -580,6 +626,9 @@ Pipeline <- R6::R6Class( #nolint
     #'   a row. With a pedigree, h2 and rg results gain pedigree-pair sandwich SEs (`sandwich_se`,
     #'   `sandwich_l95`, `sandwich_u95`) at their headline age.
     #' @param max_degree Highest kinship degree of the related pairs the sandwich SEs sum over, 1 to 5 (default 3).
+    #' @param rhh_sandwich With a pedigree, also give rg results a sandwich SE for rhh (`rhh_sandwich_se`,
+    #'   `rhh_sandwich_l95`, `rhh_sandwich_u95`). Off by default: it doubles the columns of the pedigree pass,
+    #'   which made `run_rg` take 1.30 times as long on a synthetic 374,999-row pedigree.
     initialize = function(...) {
       validator <- ArgumentsValidator$new(
         pool = list(
@@ -635,11 +684,16 @@ Pipeline <- R6::R6Class( #nolint
           minimum = 1,
           maximum = 5,
           default = 3L
+        ),
+        rhh_sandwich = list(
+          type    = "logical",
+          default = FALSE
         )
       )
 
-      args         <- validator$run(...)
-      private$pool <- args$pool
+      args                 <- validator$run(...)
+      private$pool         <- args$pool
+      private$rhh_sandwich <- isTRUE(args$rhh_sandwich)
 
 
       if (!is.null(args$pedigree)) {
@@ -1064,8 +1118,11 @@ Pipeline <- R6::R6Class( #nolint
     #' @param h2_t2 Analysis arguments for trait 2 heritability. See run_h2 for details.
     #' @param relatedness Relatedness coefficient to use in rg calculation.
     #' @returns A named list with metadata and results. Per-stratum results carry the strata, the
-    #'   ages each input was read at (`age_kc`, `age_kf`, `age_h2_t1`, `age_h2_t2`), and `rg`, `se`,
-    #'   `l95`, `u95`.
+    #'   ages each input was read at (`age_kc`, `age_kf`, `age_h2_t1`, `age_h2_t2`), `rg`, `se`,
+    #'   `l95`, `u95`, and the liability-scale genetic covariance `rhh` with `rhh_se`, `rhh_l95`,
+    #'   `rhh_u95`. With `meta_analyze`, rg and rhh are each pooled with their own inverse-variance
+    #'   weights. With a pedigree, results add `sandwich_se`, `sandwich_l95`, `sandwich_u95` for rg
+    #'   and `rhh_sandwich_se`, `rhh_sandwich_l95`, `rhh_sandwich_u95` for rhh.
     run_rg = function(...) {
       out <- private$native_rg(...)
 
