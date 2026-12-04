@@ -77,6 +77,8 @@
   `rhh_sandwich_se`, `rhh_sandwich_l95` and `rhh_sandwich_u95`, per stratum and pooled. The rg sandwich columns
   keep their names (rwaples/epimight#12). It is off by default because it doubles the columns of the pedigree
   pass: on a synthetic 374,999-row pedigree with 5 strata at 1 thread, `run_rg` took 1.30 times as long with it.
+  rhh comes on rg's rows only, so a stratum without a usable h2 at either table end has no rhh. The rhh
+  sandwich is checked against derivatives only, not for coverage.
 
 ## Changed
 

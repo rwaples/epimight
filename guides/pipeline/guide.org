@@ -798,9 +798,11 @@ rg results also carry rhh, the liability-scale genetic covariance ~rg * sqrt(h2_
 with its native ~rhh_se~, ~rhh_l95~ and ~rhh_u95~ from ~calculate_rg~. With a pedigree and
 ~Pipeline$new(..., rhh_sandwich = TRUE)~ they gain ~rhh_sandwich_se~, ~rhh_sandwich_l95~ and
 ~rhh_sandwich_u95~ on the same rows as the rg columns. It is off by default because it doubles
-the columns of the pedigree pass. rhh reads the three CIFs only, so its influence has no h2 terms. With ~meta_analyze~,
-rhh is pooled with its own inverse-variance weights (from ~rhh_se~), not rg's, and its sandwich
-holds those weights fixed.
+the columns of the pedigree pass. rhh reads the three CIFs only, so its influence has no h2
+terms. With ~meta_analyze~, rhh is pooled with its own inverse-variance weights (from
+~rhh_se~), not rg's, and its sandwich holds those weights fixed. rhh comes on rg's rows only:
+a stratum without a usable h2 at the end of either h2 table, or with a non-finite rg, has no
+rg row and so no rhh, though rhh itself needs only the three CIFs.
 
 Points and the native ~se~ do not change. ~metadata$sandwich~ reports the ~batch_size~ and
 the number of ~passes~ over the pedigree.
@@ -814,7 +816,9 @@ the number of ~passes~ over the pedigree.
   with no ~meta_analyze~ in ~h2_t1~ or ~h2_t2~). The other pooled outputs are checked against
   derivatives, not coverage: h2 pooled by age (~run_h2(meta_analyze = ...)~), random-effects
   pools, and rg with pooled h2 inputs.
-  Per-stratum h2 and rg have been checked for coverage in one simulated scenario only.
+  Per-stratum h2 and rg have been checked for coverage in one simulated scenario only. The
+  rhh sandwich, per stratum and pooled, has been checked against derivatives only, with no
+  coverage check and no Python golden.
 - The pairs are relatives up to ~max_degree~, all with the same weight. Spouses and shared
   households are not pairs, so shared environment beyond what the relatives' pairs carry is
   not accounted for.
