@@ -64,6 +64,17 @@
   port on pedigree-graph 0.16.0 by up to 2.3e-4 relative on the citb port check; with 0.16.0 they agree to
   1.0e-10.
 
+## Fixed
+
+- `get_tte` keeps only probands of `index_trait` in a cross-trait cohort (rwaples/epimight#13). It joined
+  the relatives' rows with a right join, so a person with rows for `relatives_trait` but none for
+  `index_trait` entered the cohort with `trait_status`, `trait_age` and the stratify columns set to `NA`.
+  Unstratified, `run_cif` then failed with `invalid 'nrow' value`; stratified, those rows fell in an `NA`
+  stratum that the CIF leaves out. When the two traits share no person, `get_tte` now says so, instead of
+  reporting that no proband has a relative with the trait.
+  An `index_trait` proband with no `relatives_trait` row is still left out, so a cross-trait cohort covers
+  only the people both traits cover; the `get_tte` documentation now says so.
+
 # epimight 2.2.0
 
 ## Added

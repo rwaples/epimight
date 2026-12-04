@@ -701,6 +701,11 @@ Pipeline <- R6::R6Class( #nolint
     #' @description
     #' Gets time-to-event data from the pool using the given analysis arguments.
     #'
+    #' A family-history or cross-trait cohort holds the `index_trait` probands that have a
+    #' `relatives_trait` row of `relatives_kind` with at least one affected relative. A proband with no
+    #' such row is left out without a warning: when the two traits' rows cover different people, a
+    #' cross-trait cohort covers only the people both traits cover.
+    #'
     #' @param index_trait Label of the trait to retrieve time-to-event data for.
     #' @param relative_trait Label of the trait to retrieve time-to-event data for.
     #' @param relative_kind Label of the kind of relative to retrieve time-to-event data for.
@@ -744,12 +749,21 @@ Pipeline <- R6::R6Class( #nolint
           ))
         }
 
+        # Inner join: a person with relatives_trait rows but no index_trait row is not a proband.
         tte <- tte[
           relatives_tte,
-          on = .(person_id = person_id)
-        ][
-          relatives_n_trait > 0
+          on = .(person_id = person_id),
+          nomatch = NULL
         ]
+
+        if (nrow(tte) == 0) {
+          stop(paste0(
+            "No proband of trait \"", args$index_trait, "\" has a row for trait \"", args$relatives_trait,
+            "\" and relationship kind \"", args$relatives_kind, "\""
+          ))
+        }
+
+        tte <- tte[relatives_n_trait > 0]
 
         if (isTRUE(args$use_weighted)) {
           tte <- tte[

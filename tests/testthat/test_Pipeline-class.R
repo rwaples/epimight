@@ -171,6 +171,56 @@ describe("get_tte", {
     expect_true(all(result$relatives_n == 2))
     expect_true(all(result$relatives_n_trait == 1))
   })
+
+  # rwaples/epimight#13: trait A lists 300 of the 400 people trait B lists.
+  cross_ids  <- sprintf("p%03d", 1:400)
+  cross_rows <- function(tr, ids) {
+    i <- match(ids, cross_ids)
+    data.table(
+      person_id         = ids,
+      trait             = tr,
+      trait_status      = as.integer(i %% 3L == 0L),
+      trait_age         = 20L + (i * 7L) %% 40L,
+      relatives_kind    = "FS",
+      relatives_n       = 2L,
+      relatives_n_trait = (i %/% 5L) %% 3L,
+      birth_year_bin    = ifelse(i %% 2L == 0L, "1960", "1970")
+    )
+  }
+  cross_args <- list(
+    index_trait      = "A",
+    relatives_trait  = "B",
+    relatives_kind   = "FS",
+    stratify_columns = list("birth_year_bin"),
+    use_weighted     = TRUE
+  )
+
+  it("keeps only index trait probands when the two traits cover different people", {
+    mismatched <- Pipeline$new(pool = rbind(cross_rows("A", cross_ids[1:300]), cross_rows("B", cross_ids)))
+    shared     <- Pipeline$new(pool = rbind(cross_rows("A", cross_ids[1:300]), cross_rows("B", cross_ids[1:300])))
+
+    result <- do.call(mismatched$get_tte, cross_args)
+
+    expect_true(all(result$person_id %in% cross_ids[1:300]))
+    expect_false(anyNA(result))
+    expect_equal(result, do.call(shared$get_tte, cross_args))
+    # Unstratified, the old join's NA rows broke run_cif; stratified, they fell in an NA stratum.
+    for (strata in list(list(), list("birth_year_bin"))) {
+      args <- cross_args
+      args$stratify_columns <- strata
+      expect_equal(do.call(mismatched$run_cif, args)$results, do.call(shared$run_cif, args)$results)
+    }
+  })
+
+  it("says the traits share no proband when no index trait person has a relatives trait row", {
+    disjoint <- Pipeline$new(pool = rbind(cross_rows("A", cross_ids[1:200]), cross_rows("B", cross_ids[201:400])))
+
+    expect_error(
+      do.call(disjoint$get_tte, cross_args),
+      'No proband of trait "A" has a row for trait "B" and relationship kind "FS"',
+      fixed = TRUE
+    )
+  })
 })
 
 describe("get_results", {
