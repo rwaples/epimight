@@ -311,6 +311,16 @@ describe("get_tte's row index", {
     expect_true("i.relatives_n.1" %in% names(do.call(named_pipeline$get_tte, case)))
   })
 
+  it("reads a pool that has a column named `columns`", {
+    extra <- copy(pool)[, columns := "x"]
+    extra_pipeline <- Pipeline$new(pool = copy(extra))
+    for (case in list(list(index_trait = "A"),
+                      list(index_trait = "A", relatives_trait = "B", relatives_kind = "FS"))) {
+      expect_identical(do.call(extra_pipeline$get_tte, case), do.call(scan_tte, c(list(extra), case)),
+                       label = paste(unlist(case), collapse = " "))
+    }
+  })
+
   it("stops on a trait or kind that is not one string", {
     expect_error(indexed$get_tte(index_trait = c("A", "B")), "`index_trait` must be one string")
     expect_error(indexed$get_tte(index_trait = "A", relatives_trait = c("A", "B"), relatives_kind = "FS"),

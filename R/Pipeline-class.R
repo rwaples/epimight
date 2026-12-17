@@ -20,7 +20,8 @@ Pipeline <- R6::R6Class( #nolint
     tte_index = NULL,
     build_tte_index = function() {
       first_rows <- function(columns) {
-        groups <- private$pool[, list(rows = list(.I[!duplicated(person_id)])), by = columns]
+        # eval(), or data.table would group by a pool column named `columns`.
+        groups <- private$pool[, list(rows = list(.I[!duplicated(person_id)])), by = eval(columns)]
         groups[!is.na(trait)]
       }
       probands  <- first_rows("trait")
