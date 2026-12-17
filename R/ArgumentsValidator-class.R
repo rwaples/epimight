@@ -29,10 +29,41 @@ ArgumentsValidator <- R6::R6Class( #nolint
         return(FALSE)
       }
 
+      # Whole numbers already; the test below would build three copies of a pool column. An NA
+      # gives NA, as there.
+      if (is.integer(value)) {
+        return(if (anyNA(value)) NA else TRUE)
+      }
+
       tol     <- .Machine$double.eps^0.5
       results <- abs(value - round(value)) < tol
 
       all(results)
+    },
+    #' @description
+    #' Whether every element of the given value is NA, as `all(is.na(value))`. A data.frame is read
+    #' column by column, stopping at the first that has a value: `is.na` on it builds a logical
+    #' matrix of all its cells.
+    #'
+    #' @param value Value to check.
+    #' @return True/false
+    all_na = function(value) {
+      if (!is.data.frame(value)) return(all(is.na(value)))
+
+      for (column in value) {
+        if (!all(is.na(column))) return(FALSE)
+      }
+
+      TRUE
+    },
+    #' @description
+    #' Whether any element of the given value is NA, as `!all(!is.na(value))`, without a logical
+    #' matrix of a data.frame's cells.
+    #'
+    #' @param value Value to check.
+    #' @return True/false
+    any_na = function(value) {
+      if (is.data.frame(value)) anyNA(value) else !all(!is.na(value))
     },
     #' @description
     #' Determines if the given list only contains named elements.
@@ -354,7 +385,7 @@ ArgumentsValidator <- R6::R6Class( #nolint
 
       value <- args[[key]]
 
-      if (is.null(value) || all(is.na(value))) {
+      if (is.null(value) || self$all_na(value)) {
         if (isTRUE(rule$required)) stop("Required argument '", key, "' was NULL")
         if (!is.null(rule$default)) {
           args[[key]] <- rule$default
@@ -367,7 +398,7 @@ ArgumentsValidator <- R6::R6Class( #nolint
         value <- rule$custom_handler(args, value)
       }
 
-      if (!is.null(value) && all(!is.na(value))) {
+      if (!is.null(value) && !self$any_na(value)) {
         value <- self$check_type(key, rule, value)
       }
 

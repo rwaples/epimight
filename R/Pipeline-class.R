@@ -14,16 +14,23 @@ Pipeline <- R6::R6Class( #nolint
     # The pool rows get_tte reads, built on its first call: each person's first row per trait
     # (`$probands[[trait]]`) and per trait and relatives kind (`$relatives[[trait]][[kind]]`),
     # in the order the persons first appear. Rows with a missing trait or kind are left out,
-    # as the `==` scan this replaces never matched them.
+    # as the `==` scan this replaces never matched them. One grouped pass per list, which keeps
+    # only each group's row numbers: a copy of the pool's text columns per row, grouped or
+    # split, took more memory than the pool on a register.
     tte_index = NULL,
     build_tte_index = function() {
-      first     <- private$pool[, list(row = .I[1]), by = c("trait", "person_id")]
-      relatives <- private$pool[, list(row = .I[1]), by = c("trait", "relatives_kind", "person_id")]
-      relatives <- relatives[!is.na(trait) & !is.na(relatives_kind)]
+      first_rows <- function(columns) {
+        groups <- private$pool[, list(rows = list(.I[!duplicated(person_id)])), by = columns]
+        groups[!is.na(trait)]
+      }
+      probands  <- first_rows("trait")
+      relatives <- first_rows(c("trait", "relatives_kind"))[!is.na(relatives_kind)]
 
       list(
-        probands  = split(first$row, first$trait),
-        relatives = lapply(split(relatives, relatives$trait), function(d) split(d$row, d$relatives_kind))
+        probands  = stats::setNames(probands$rows, probands$trait),
+        relatives = lapply(split(seq_len(nrow(relatives)), relatives$trait), function(k) {
+          stats::setNames(relatives$rows[k], relatives$relatives_kind[k])
+        })
       )
     },
     # The element of `x` named `name`, or NULL; unlike `[[`, it finds the name "".

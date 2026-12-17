@@ -92,6 +92,14 @@
 
 ## Changed
 
+- `Pipeline$new` and the first cohort a pipeline reads take less memory. Argument validation tested a
+  data.table for NA with `is.na` over the whole table, which builds a logical matrix of all its cells,
+  twice; it now reads the columns one by one, with the same outcome. `get_tte`'s row index is built
+  in one grouped pass that keeps only row numbers, not grouped copies of the pool's text columns, and
+  the integer check skips integer columns. On a synthetic pool of 128 million rows (3 million people,
+  19 traits, three relationships), the peak memory of `Pipeline$new` falls from 23.7 to 14.3 GiB and
+  that of the first CIF from 24.0 to 14.0 GiB, which also runs in 20.5 s instead of 48.2 s. Results
+  are identical.
 - The sandwich SEs read each time-to-event cohort through a row index built once per pipeline, not a
   scan and grouped sort of the whole pool per cohort, and join the relatives with `chmatch`. Results are
   identical. On a 375,000-person test pedigree with 42 calls, a run takes about half the time (#14).
