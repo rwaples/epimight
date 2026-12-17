@@ -322,4 +322,25 @@ describe("run", {
     expect_gt(test_result$statistic, 0.99)
     expect_lt(test_result$p.value, 0.05)
   })
+
+  it("stops when a worker of a stratified run dies, instead of leaving its strata out", {
+    skip_on_os("windows")
+    # The worker that reaches stratum "b" is killed, as the OOM killer kills one; mclapply then
+    # returns NULL for every stratum that worker held.
+    Dying <- R6::R6Class("Dying", inherit = CumulativeIncidenceAnalysis, private = list(
+      run_single = function(tte) {
+        if (any(tte$stratum == "b")) tools::pskill(Sys.getpid(), tools::SIGKILL)
+        super$run_single(tte)
+      }
+    ))
+    tte <- copy(pipeline_tte)[, stratum := rep(c("a", "b", "c", "d"), length.out = .N)]
+    old <- options(mc.cores = 2)
+    on.exit(options(old), add = TRUE)
+
+    expect_setequal(analysis$run(tte = tte, stratify_columns = list("stratum"))$stratum, c("a", "b", "c", "d"))
+    expect_error(
+      suppressWarnings(Dying$new()$run(tte = tte, stratify_columns = list("stratum"))),
+      "The CIF of 2 of 4 strata was lost"
+    )
+  })
 })

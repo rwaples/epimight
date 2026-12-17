@@ -254,10 +254,23 @@ CumulativeIncidenceAnalysis <- R6::R6Class( #nolint
         rlang::eval_tidy(mutate_expr) |> collect()
       }
 
+      # Each stratum's CIF comes back wrapped, so a stratum with none (NULL) is told apart from a
+      # worker that died, killed most often for lack of memory, whose strata mclapply returns as
+      # NULL, and from one that failed, whose strata it returns as a try-error.
       indexes       <- seq_len(nrow(permutations))
-      group_results <- mclapply(indexes, runner)
+      group_results <- mclapply(indexes, function(idx) list(cif = runner(idx)))
+      lost          <- which(!vapply(group_results, is.list, logical(1)))
 
-      rbindlist(group_results)
+      if (length(lost) > 0) {
+        errors <- unique(trimws(unlist(Filter(function(r) inherits(r, "try-error"), group_results[lost]))))
+        stop(
+          "The CIF of ", length(lost), " of ", length(indexes), " strata was lost: a parallel worker was killed ",
+          "(most often for lack of memory) or failed",
+          if (length(errors) > 0) paste0(": ", paste(errors, collapse = "; "))
+        )
+      }
+
+      rbindlist(lapply(group_results, `[[`, "cif"))
     }
   )
 )

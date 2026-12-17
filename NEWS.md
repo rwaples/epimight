@@ -105,6 +105,13 @@
 
 ## Fixed
 
+- A stratified CIF (`run_cif` and every estimate built on it) stops when a parallel worker is killed or
+  fails, instead of leaving that worker's strata out. `mclapply` returns `NULL`, with only a warning, for
+  every stratum a killed worker held (the OOM killer picks one when memory runs out), and those strata
+  were dropped as strata with no CIF: the CIF, and the h2 and rg read from it, covered part of the
+  strata, or, with every stratum lost, the call stopped with "No proband has a cause-1 event". A
+  worker that stopped with an error made `rbindlist` stop with "Item 2 of input is not a data.frame,
+  data.table or list"; the stop now gives the worker's error.
 - `get_tte` keeps only probands of `index_trait` in a cross-trait cohort (rwaples/epimight#13). It joined
   the relatives' rows with a right join, so a person with rows for `relatives_trait` but none for
   `index_trait` entered the cohort with `trait_status`, `trait_age` and the stratify columns set to `NA`.
